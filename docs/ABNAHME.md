@@ -31,9 +31,11 @@ Die App bleibt bis zum erfolgreichen Abschluss dieser Checks ein eingerichtet zu
 
 - Admin/Jugendleitung: bei einem Test-Opti `GER 00001` und `GER 012345` speichern, neu laden und führende Nullen prüfen. Auch `ger00001` bzw. nur Ziffern werden einheitlich formatiert.
 - Vier/sieben Ziffern, Buchstaben in der Nummer und andere Länderkürzel zurückweisen; ein leeres Feld bleibt erlaubt.
-- Flotte, Suche (auch `GER012345`), Werkstatt, Opti-Auswahl, Kind-Zuordnung und Stations-PDF zeigen dieselbe Nummer. Eltern/Trainer können sie sehen, aber nicht ändern.
+- Flotte, Suche (auch `GER012345`), Werkstatt, Opti-Auswahl, Kind-Zuordnung zeigen dieselbe Nummer. Eltern/Trainer können sie sehen, aber nicht ändern.
 - Migration 2 ergänzt das Feld in einer vorhandenen D1-Datenbank; Boote, Kontakte, Teile, Checks und Zuordnungen bleiben erhalten.
 
 ## Passwort-E-Mails
 
 Resend nach `EMAIL.md` konfigurieren und die echte Zustellung an ein persönliches Testkonto prüfen. Die automatischen Tests simulieren ausschließlich die Resend-HTTP-Antwort und verschicken keine echten Mails. Prüfen: Link läuft nach einer Stunde ab, lässt sich nur einmal einlösen, erlaubt vor der Passwortänderung keine Vereinsdaten und widerruft danach alte Sitzungen und andere Links. Ein unbekanntes/gesperrtes Konto bekommt keine Mail, die sichtbare Antwort bleibt neutral. Ohne Mailkonfiguration muss die App einen klaren Fehler zeigen. Keine automatische Anlage von `admin/admin`; bestehende Konten bleiben benutzbar.
+
+- Keine Einwinterungs-Checkliste oder Helferrollen. Die API liefert keine Team- oder Fortschrittsdaten dieses Ablaufs und lehnt alte Schreibaufrufe ab. Bootsdaten, Teile, Fotos, Werkstatt und Zuordnungen bleiben erhalten.

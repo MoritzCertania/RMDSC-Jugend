@@ -42,9 +42,9 @@ const TABLES = [
   "photos",
   "events",
   "settings",
-  "winter_teams",
 ];
 const SELECT: Record<string, string> = {
+  boats: "SELECT id, number, name, sail_number, location, season FROM boats ORDER BY number",
   media: "SELECT id, boat_id, person_id, regatta_id, caption, created_at FROM media ORDER BY created_at DESC, id",
   photos:
     "SELECT id, boat_id, workshop_id, part_id, path, created_at FROM photos ORDER BY created_at",
@@ -139,11 +139,7 @@ async function body(request: Request): Promise<Row> {
 }
 
 function fromDb(table: string, row: Row): Row {
-  if (table === "boats")
-    return { ...row, winter_steps: JSON.parse(row.winter_steps || "[]") };
   if (table === "workshop") return { ...row, done: !!row.done };
-  if (table === "winter_teams")
-    return { ...row, roles: JSON.parse(row.roles || "{}") };
   if (table === "settings") return { ...row, id: true };
   return row;
 }
@@ -513,17 +509,6 @@ const oneOf =
     if (!values.includes(String(v))) throw new HttpError(400, "Ungültige Auswahl.");
     return String(v);
   };
-const steps: Conv = (v) => {
-  if (!Array.isArray(v) || v.length !== 5) throw new HttpError(400, "Ungültige Einwinterung.");
-  return JSON.stringify(v.map(Boolean));
-};
-const teamRoles: Conv = (v) => {
-  if (!v || typeof v !== "object" || Array.isArray(v))
-    throw new HttpError(400, "Ungültiges Team.");
-  return JSON.stringify(
-    Object.fromEntries(Object.entries(v).map(([k, x]) => [String(k), String(x ?? "")])),
-  );
-};
 
 type Spec = {
   cols: Record<string, Conv>;
@@ -557,11 +542,10 @@ const SPECS: Record<string, Spec> = {
     },
   },
   boats: {
-    cols: { number: int, name: str, sail_number: sailNumber, location: str, season: int, winter_steps: steps },
+    cols: { number: int, name: str, sail_number: sailNumber, location: str, season: int },
     insert: true,
     may: manager,
   },
-  winter_teams: { cols: { roles: teamRoles }, insert: false, upsert: true, may: manager },
   parts: {
     cols: { condition: oneOf("ok", "missing", "repair", "replace"), note: str },
     insert: false,
@@ -629,11 +613,7 @@ const SPECS: Record<string, Spec> = {
 };
 const toDb = (table: string, row: Row) => {
   const out = { ...row };
-  if (table === "boats" && Array.isArray(out.winter_steps))
-    out.winter_steps = JSON.stringify(out.winter_steps);
   if (table === "workshop") out.done = out.done ? 1 : 0;
-  if (table === "winter_teams" && typeof out.roles === "object")
-    out.roles = JSON.stringify(out.roles);
   return out;
 };
 
@@ -659,6 +639,8 @@ async function write(db: D1Database, user: User, b: Row) {
   const spec = SPECS[table];
   const input = b.row;
   if (!spec || !input || typeof input !== "object") throw new HttpError(400, "Ungültige Anfrage");
+  if (table === "boats" && "winter_steps" in input)
+    throw new HttpError(400, "Dieses Bootsfeld wird nicht mehr unterstützt.");
   const data = await loadAll(db);
   const p = policyFor(user, data);
   const id = table === "settings" ? 1 : input.id ? String(input.id) : "";

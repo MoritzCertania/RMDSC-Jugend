@@ -14,7 +14,7 @@ Vergessenes Passwort: auf der Anmeldeseite **Passwort vergessen?** wählen, pers
 
 ## Boote, Kinderfotos und Regatta-Logbuch
 
-**Opti-Flotte → Boot → Boot & Fotos:** Segelnummer (GER mit fünf oder sechs Ziffern), Name und Lagerplatz bearbeiten. Unter Bootsbilder Fotos ziehen, auswählen oder mit der Kamera aufnehmen. Das neueste Bild dient als Vorschaubild. Die früheren Putzschritte, Helferrollen und Stations-PDF sind entfernt. Bestehende historische Daten bleiben in der Datenbank erhalten.
+**Opti-Flotte → Boot → Boot & Fotos:** Segelnummer (GER mit fünf oder sechs Ziffern), Name und Lagerplatz bearbeiten. Unter Bootsbilder Fotos ziehen, auswählen oder mit der Kamera aufnehmen. Das neueste Bild dient als Vorschaubild. Putzschritte, Helferrollen und Stations-PDF sind entfernt. Alte Ablauf- und Teamfelder sind auch über die API nicht mehr verfügbar. Historische Datenbankschemata bleiben aus Kompatibilitätsgründen unverändert.
 
 **Teile & Schäden:** Teile prüfen, kurze Schadensnotiz erfassen. Offene Schäden erzeugen weiterhin Werkstattarbeiten. Materialfotos bleiben separat erhalten.
 
