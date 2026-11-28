@@ -818,19 +818,6 @@ footer {
   padding: 12px 0 15px;
   border-top: 1px solid #edf1f2;
 }
-.progress {
-  display: flex;
-  gap: 4px;
-  height: 4px;
-}
-.progress span {
-  flex: 1;
-  background: #e7edef;
-  border-radius: 4px;
-}
-.progress span.completed {
-  background: #52937d;
-}
 .boat-bottom {
   display: flex;
   justify-content: space-between;
@@ -1266,29 +1253,6 @@ footer {
 }
 .detail-tabs {
   margin-bottom: 25px;
-}
-.checklist {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin: 16px 0 25px;
-}
-.checklist label {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  background: #f4f8f6;
-  padding: 13px;
-  border-radius: 8px;
-  font-size: 12px;
-  min-height: 52px;
-}
-.step-num {
-  font-size: 10px;
-  background: #e0ece5;
-  color: #648471;
-  padding: 5px 8px;
-  border-radius: 5px;
 }
 .parts-list > button {
   display: flex;
@@ -1892,11 +1856,6 @@ dialog::backdrop {
   .detail-summary {
     gap: 10px;
     font-size: 9px;
-  }
-  .checklist label {
-    font-size: 11px;
-    padding: 12px 10px;
-    gap: 9px;
   }
   .condition-options label {
     font-size: 10px;

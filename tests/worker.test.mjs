@@ -106,7 +106,8 @@ test("Cloudflare-Worker: Anmeldung, Rollen, Familien, Optis, Termine und Fotos",
     assert.equal(seed.parts.length, 117);
     assert.equal(seed.people.length, 0);
     assert.equal(seed.events.length, 0);
-    assert.equal(seed.winter_teams.length, 13);
+    assert.equal("winter_teams" in seed, false);
+    assert.ok(seed.boats.every(b => !("winter_steps" in b)));
   });
 
   await t.test("Ohne Anmeldung oder von fremder Seite gibt es nichts", async () => {
@@ -122,7 +123,7 @@ test("Cloudflare-Worker: Anmeldung, Rollen, Familien, Optis, Termine und Fotos",
     assert.equal(d.boats.length, 1);
     assert.equal(d.events.length, 1);
     assert.equal(d.guardians.length, 1);
-    assert.equal(d.winter_teams.length, 0);
+    assert.equal("winter_teams" in d, false);
     assert.equal((await call("/api/person", { cookie: pa, body: { payload: { id: parentB, kind: "guardian", name: "FORBIDDEN" } } })).status, 403);
     assert.equal((await write(pa, "boats", { number: 99, name: "FORBIDDEN", season: 2026, location: "" })).status, 403);
   });
@@ -160,13 +161,27 @@ test("Cloudflare-Worker: Anmeldung, Rollen, Familien, Optis, Termine und Fotos",
     await ok(write(youth, "parts", { id: part.id, condition: "ok", note: "" }));
     d = await data(youth);
     assert.equal(d.workshop.filter((w) => w.part_id === part.id && !w.done).length, 0);
-    await ok(write(youth, "boats", { id: boat1, location: "TEST Regal", winter_steps: [true, true, true, true, true] }));
-    await ok(write(youth, "winter_teams", { id: boat1, roles: { Waschteam: "TEST Team" } }));
+    await ok(write(youth, "boats", { id: boat1, location: "TEST Regal" }));
     d = await data(youth);
-    assert.deepEqual(d.boats.find((x) => x.id === boat1).winter_steps, [true, true, true, true, true]);
-    assert.equal(d.winter_teams.find((x) => x.id === boat1).roles.Waschteam, "TEST Team");
+    assert.equal(d.boats.find((x) => x.id === boat1).location, "TEST Regal");
     assert.equal((await call("/api/admin", { cookie: youth, body: { action: "accounts" } })).status, 403);
     assert.equal((await call("/api/admin", { cookie: youth, body: { action: "invite", person_id: trainerB, role: "trainer" } })).status, 403);
+  });
+
+  await t.test("Einwinterung entfernt: keine Ablaufdaten oder Team-Schreibzugriffe mehr", async () => {
+    for (const cookie of [admin, youth, ta, pa]) {
+      const d = await data(cookie);
+      assert.equal("winter_teams" in d, false);
+      assert.ok(d.boats.every(b => !("winter_steps" in b)));
+      assert.equal((await write(cookie, "winter_teams", {id:boat1, roles:{Waschteam:"TEST"}})).status,400);
+    }
+    const before = (await data(admin)).boats.find(b=>b.id===boat1);
+    assert.equal((await write(admin, "boats", {id:boat1, location:"FORBIDDEN PARTIAL CHANGE", winter_steps:[true,true,true,true,true]})).status,400);
+    const after = (await data(admin)).boats.find(b=>b.id===boat1);
+    assert.deepEqual(after,before);
+    // Die unveränderten historischen Migrationen bleiben kompatibel;
+    // das Abschalten des Ablaufs löscht keine bestehenden Boots-/Kontaktdaten.
+    assert.equal(env.DB.sqlite.prepare("SELECT count(*) n FROM boats").get().n,13);
   });
 
   await t.test("Segelnummern: fünf/sechs Ziffern, führende Nullen, Korrektur und Rollenrechte", async () => {

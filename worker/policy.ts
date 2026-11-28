@@ -137,7 +137,6 @@ export class Policy {
       photos: d.photos.filter((p) => this.canBoat(p.boat_id)),
       events: d.events.filter((e) => this.canGroup(e.group_id)),
       settings: d.settings,
-      winter_teams: this.manager ? d.winter_teams : [],
     };
   }
 }

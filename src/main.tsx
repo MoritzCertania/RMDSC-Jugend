@@ -53,7 +53,6 @@ const tables = [
   "photos",
   "events",
   "settings",
-  "winter_teams",
 ] as const;
 type Data = Record<(typeof tables)[number], Row[]>;
 type InitialSession = { user: Session["user"] | null; profile: Row | null; passwordRequired?: boolean };
