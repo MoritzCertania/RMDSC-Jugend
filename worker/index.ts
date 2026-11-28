@@ -1,0 +1,960 @@
+// Cloudflare Worker: liefert die App aus (statische Assets) und beantwortet /api/*.
+// Ersetzt Supabase (Anmeldung, Datenbank, Fotospeicher, Admin-Function).
+// Daten liegen in D1, Fotos verkleinert als BLOB ebenfalls in D1.
+import { ensureSchema } from "./schema.ts";
+import { normalizeSailNumber } from "../src/boats.ts";
+import { emailAddress, mailConfig, sendPasswordReset } from "./mail.ts";
+import { Policy, berlinToday, type Data } from "./policy.ts";
+import {
+  SESSION_DAYS,
+  SESSION_COOKIE,
+  clearCookie,
+  equalStrings,
+  hashPassword,
+  passwordProblem,
+  randomToken,
+  readCookie,
+  sessionCookie,
+  sha256,
+  verifyPassword,
+} from "./auth.ts";
+import { canInvite, canManageAccount, roles } from "./permissions.ts";
+import {
+  HttpError,
+  type D1Database,
+  type D1PreparedStatement,
+  type Env,
+  type ExecutionContext,
+  type Role,
+  type Row,
+} from "./types.ts";
+
+const TABLES = [
+  "regattas", "media",
+  "groups",
+  "people",
+  "guardians",
+  "trainer_groups",
+  "boats",
+  "assignments",
+  "parts",
+  "workshop",
+  "photos",
+  "events",
+  "settings",
+  "winter_teams",
+];
+const SELECT: Record<string, string> = {
+  media: "SELECT id, boat_id, person_id, regatta_id, caption, created_at FROM media ORDER BY created_at DESC, id",
+  photos:
+    "SELECT id, boat_id, workshop_id, part_id, path, created_at FROM photos ORDER BY created_at",
+  guardians: "SELECT * FROM guardians ORDER BY child_id, guardian_id",
+  trainer_groups: "SELECT * FROM trainer_groups ORDER BY trainer_id, group_id",
+};
+const INVITE_DAYS = 7;
+const RECOVERY_HOURS = 1;
+const MAX_PHOTO = 1_500_000; // D1 erlaubt bis 2 MB pro Zeile; die App verkleinert vorher
+const PHOTO_TYPES: Record<string, string> = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+};
+
+type User = {
+  uid: string;
+  email: string;
+  sessionId: string;
+  passwordOnly: boolean;
+  role: Role | null; // nur bei aktivem Profil
+  profile: Row | null;
+};
+
+export default {
+  async fetch(request: Request, env: Env, context?: ExecutionContext): Promise<Response> {
+    const url = new URL(request.url);
+    if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
+    // Betriebscheck ohne Daten: ist D1 angebunden, lief die Einrichtung durch?
+    if (url.pathname === "/api/health") {
+      if (!env.DB) return json({ ok: false, error: "D1-Binding DB fehlt" }, 500);
+      try {
+        await ensureSchema(env.DB);
+        return json({ ok: true });
+      } catch (e) {
+        return json({ ok: false, error: String((e as Error)?.message || e) }, 500);
+      }
+    }
+    try {
+      await ensureSchema(env.DB);
+      return await handle(request, env, url, context);
+    } catch (e) {
+      if (e instanceof HttpError) return json({ error: e.message }, e.status);
+      const message = friendly(e);
+      if (!message) console.error(e);
+      return json(
+        { error: message || "Anfrage fehlgeschlagen" },
+        message ? 400 : 500,
+      );
+    }
+  },
+};
+
+function json(body: unknown, status = 200, headers: Record<string, string> = {}) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      ...headers,
+    },
+  });
+}
+// Datenbankfehler in verstaendliche Meldungen uebersetzen.
+function friendly(e: unknown) {
+  const m = String((e as Error)?.message || e);
+  if (/TOKEN_ALREADY_USED/.test(m)) return "Der Link wurde bereits verwendet. Bitte fordere einen neuen an.";
+  if (/UNIQUE constraint failed: boats\.number/.test(m))
+    return "Diese Opti-Nummer ist schon vergeben.";
+  if (/UNIQUE constraint failed: groups\.name/.test(m))
+    return "Eine Gruppe mit diesem Namen gibt es schon.";
+  if (/UNIQUE constraint failed: workshop\.part_id/.test(m))
+    return "Für dieses Teil gibt es schon eine offene Werkstattarbeit.";
+  if (/UNIQUE constraint failed/.test(m)) return "Diesen Eintrag gibt es schon.";
+  if (/FOREIGN KEY constraint failed/.test(m))
+    return "Der Eintrag hängt mit anderen Daten zusammen (z. B. Personen, Terminen oder Untergruppen) und kann so nicht gespeichert oder gelöscht werden.";
+  if (/CHECK constraint failed|NOT NULL constraint failed/.test(m))
+    return "Bitte die Eingaben prüfen.";
+  return "";
+}
+const uuid = () => crypto.randomUUID();
+const nowSec = () => Math.floor(Date.now() / 1000);
+
+async function body(request: Request): Promise<Row> {
+  if (!(request.headers.get("Content-Type") || "").includes("application/json"))
+    throw new HttpError(415, "JSON erwartet");
+  const b = await request.json().catch(() => null);
+  if (!b || typeof b !== "object" || Array.isArray(b))
+    throw new HttpError(400, "Ungültige Anfrage");
+  return b as Row;
+}
+
+function fromDb(table: string, row: Row): Row {
+  if (table === "boats")
+    return { ...row, winter_steps: JSON.parse(row.winter_steps || "[]") };
+  if (table === "workshop") return { ...row, done: !!row.done };
+  if (table === "winter_teams")
+    return { ...row, roles: JSON.parse(row.roles || "{}") };
+  if (table === "settings") return { ...row, id: true };
+  return row;
+}
+
+async function loadAll(db: D1Database): Promise<Data> {
+  const results = await db.batch(
+    TABLES.map((t) =>
+      db.prepare(SELECT[t] || `SELECT * FROM ${t} ORDER BY id`),
+    ),
+  );
+  return Object.fromEntries(
+    TABLES.map((t, i) => [t, results[i].results.map((r) => fromDb(t, r))]),
+  );
+}
+
+async function currentUser(request: Request, db: D1Database): Promise<User | null> {
+  const token = readCookie(request, SESSION_COOKIE);
+  if (!token) return null;
+  const sessionId = await sha256(token);
+  const row = await db
+    .prepare(
+      `SELECT s.expires_at, s.purpose, u.id AS uid, u.email, p.id AS pid, p.role, p.active, p.person_id
+       FROM sessions s JOIN users u ON u.id = s.user_id LEFT JOIN profiles p ON p.id = u.id
+       WHERE s.id = ?1`,
+    )
+    .bind(sessionId)
+    .first();
+  if (!row || Number(row.expires_at) < nowSec()) return null;
+  const profile = row.pid
+    ? {
+        id: row.pid,
+        role: row.role,
+        active: !!row.active,
+        person_id: row.person_id,
+      }
+    : null;
+  return {
+    uid: row.uid,
+    email: row.email,
+    sessionId,
+    passwordOnly: row.purpose === "password",
+    role: profile?.active ? (profile.role as Role) : null,
+    profile,
+  };
+}
+function requireUser(user: User | null): User {
+  if (!user) throw new HttpError(401, "Bitte anmelden.");
+  return user;
+}
+function requireRole(user: User | null): User & { role: Role } {
+  const u = requireUser(user);
+  if (u.passwordOnly) throw new HttpError(403, "Bitte zuerst dein neues Passwort festlegen.");
+  if (!u.role)
+    throw new HttpError(
+      403,
+      "Dein Zugang ist noch nicht freigeschaltet oder wurde deaktiviert.",
+    );
+  return u as User & { role: Role };
+}
+function policyFor(user: User, data: Data) {
+  return new Policy(
+    {
+      uid: user.uid,
+      role: user.role,
+      person: (user.role && user.profile?.person_id) || null,
+      today: berlinToday(),
+    },
+    data,
+  );
+}
+
+async function createSession(db: D1Database, userId: string) {
+  const token = randomToken();
+  await db.batch([
+    db.prepare("DELETE FROM sessions WHERE expires_at < ?1").bind(nowSec()),
+    db
+      .prepare("INSERT INTO sessions (id, user_id, expires_at) VALUES (?1, ?2, ?3)")
+      .bind(await sha256(token), userId, nowSec() + SESSION_DAYS * 86400),
+  ]);
+  return token;
+}
+
+// Hoechstens 10 Fehlversuche je Schluessel in 15 Minuten.
+async function checkRate(db: D1Database, key: string, limit = 10) {
+  const row = await db
+    .prepare("SELECT count, first_at FROM login_failures WHERE key = ?1")
+    .bind(key)
+    .first();
+  if (row && nowSec() - Number(row.first_at) < 900 && Number(row.count) >= limit)
+    throw new HttpError(
+      429,
+      "Zu viele Versuche. Bitte in 15 Minuten erneut probieren.",
+    );
+}
+async function failed(db: D1Database, key: string) {
+  await db
+    .prepare(
+      `INSERT INTO login_failures (key, count, first_at) VALUES (?1, 1, ?2)
+       ON CONFLICT (key) DO UPDATE SET
+         count = CASE WHEN ?2 - first_at >= 900 THEN 1 ELSE count + 1 END,
+         first_at = CASE WHEN ?2 - first_at >= 900 THEN ?2 ELSE first_at END`,
+    )
+    .bind(key, nowSec())
+    .run();
+}
+
+async function tokenLink(
+  db: D1Database,
+  origin: string,
+  userId: string,
+  kind: "invite" | "recovery",
+) {
+  const token = randomToken();
+  const ttl = kind === "invite" ? INVITE_DAYS * 86400 : RECOVERY_HOURS * 3600;
+  return {
+    link: `${origin}/?konto=1&token_hash=${token}&type=${kind}`,
+    statements: [
+      db
+        .prepare("DELETE FROM auth_tokens WHERE user_id = ?1 AND used_at IS NULL")
+        .bind(userId),
+      db
+        .prepare(
+          "INSERT INTO auth_tokens (id, user_id, kind, expires_at) VALUES (?1, ?2, ?3, ?4)",
+        )
+        .bind(await sha256(token), userId, kind, nowSec() + ttl),
+    ],
+  };
+}
+
+async function handle(request: Request, env: Env, url: URL, context?: ExecutionContext): Promise<Response> {
+  const db = env.DB;
+  const { pathname: path } = url;
+  const method = request.method;
+  // Schreibende Anfragen nur von der eigenen Seite (zusaetzlich zu SameSite=Strict).
+  if (method !== "GET" && method !== "HEAD" && request.headers.get("Origin") !== url.origin)
+    throw new HttpError(403, "Nicht erlaubt");
+
+  if (path === "/api/session" && method === "GET") {
+    const user = await currentUser(request, db);
+    return json({
+      user: user ? { id: user.uid, email: user.email } : null,
+      profile: user?.profile || null,
+      passwordRequired: user?.passwordOnly || false,
+    });
+  }
+  if (path === "/api/auth/login" && method === "POST") {
+    const b = await body(request);
+    const email = String(b.email || "").trim().toLowerCase();
+    const key = "login:" + email;
+    await checkRate(db, key);
+    const user = await db
+      .prepare("SELECT id, pw_hash FROM users WHERE email = ?1")
+      .bind(email)
+      .first();
+    const ok = await verifyPassword(String(b.password || ""), user?.pw_hash ?? null);
+    if (!ok || !user) {
+      await failed(db, key);
+      throw new HttpError(401, "E-Mail oder Passwort ist falsch.");
+    }
+    await db.prepare("DELETE FROM login_failures WHERE key = ?1").bind(key).run();
+    const token = await createSession(db, user.id);
+    return json({ ok: true }, 200, { "Set-Cookie": sessionCookie(token) });
+  }
+  if (path === "/api/auth/logout" && method === "POST") {
+    const user = await currentUser(request, db);
+    if (user)
+      await db.prepare("DELETE FROM sessions WHERE id = ?1").bind(user.sessionId).run();
+    return json({ ok: true }, 200, { "Set-Cookie": clearCookie() });
+  }
+  if (path === "/api/auth/verify" && method === "POST") {
+    const b = await body(request);
+    const kind = b.type === "recovery" ? "recovery" : "invite";
+    const row = await db
+      .prepare("SELECT t.* FROM auth_tokens t JOIN profiles p ON p.id=t.user_id WHERE t.id = ?1 AND t.kind = ?2 AND p.active=1")
+      .bind(await sha256(String(b.token || "")), kind)
+      .first();
+    if (!row || row.used_at || Number(row.expires_at) < nowSec())
+      throw new HttpError(
+        400,
+        "Der Link ist abgelaufen oder wurde bereits benutzt. Bitte bei einem Admin einen neuen anfordern.",
+      );
+    const token = randomToken();
+    await db.batch([
+      db.prepare("UPDATE auth_tokens SET used_at = ?1 WHERE id = ?2").bind(nowSec(), row.id),
+      db
+        .prepare("INSERT INTO sessions (id, user_id, expires_at, purpose) VALUES (?1, ?2, ?3, 'password')")
+        .bind(await sha256(token), row.user_id, nowSec() + 15 * 60),
+    ]);
+    return json({ ok: true }, 200, { "Set-Cookie": sessionCookie(token) });
+  }
+  if (path === "/api/auth/password" && method === "POST") {
+    const user = requireUser(await currentUser(request, db));
+    if (!user.profile?.active) throw new HttpError(403, "Dein Konto ist deaktiviert.");
+    const b = await body(request);
+    const problem = passwordProblem(b.password);
+    if (problem) throw new HttpError(400, problem);
+    await db.batch([
+      db
+        .prepare(
+          "UPDATE users SET pw_hash = ?1, confirmed_at = COALESCE(confirmed_at, ?2) WHERE id = ?3",
+        )
+        .bind(await hashPassword(b.password), new Date().toISOString(), user.uid),
+      // Andere Geraete abmelden, die aktuelle Sitzung bleibt.
+      db
+        .prepare("DELETE FROM sessions WHERE user_id = ?1 AND id <> ?2")
+        .bind(user.uid, user.sessionId),
+      db.prepare("UPDATE sessions SET purpose='full', expires_at=?1 WHERE id=?2").bind(nowSec() + SESSION_DAYS * 86400, user.sessionId),
+      db.prepare("DELETE FROM auth_tokens WHERE user_id=?1").bind(user.uid),
+    ]);
+    return json({ ok: true });
+  }
+  if (path === "/api/auth/recover" && method === "POST") {
+    const b = await body(request);
+    const email = emailAddress(b.email);
+    if (!email) throw new HttpError(400, "Bitte deine persönliche E-Mail-Adresse eingeben.");
+    const config = mailConfig(env);
+    if (!config) throw new HttpError(503, "Der E-Mailversand ist noch nicht eingerichtet. Bitte wende dich an die Jugendleitung.");
+    const keys = ["recover-email:" + await sha256(email)];
+    const ip = request.headers.get("CF-Connecting-IP");
+    if (ip) keys.push("recover-ip:" + await sha256(ip));
+    for (const [index, key] of keys.entries()) {
+      await checkRate(db, key, index === 0 ? 5 : 20);
+      await failed(db, key);
+    }
+    // The response never reveals whether an active account exists. Delivery is
+    // background work on Cloudflare; failures are logged without addresses/tokens.
+    const delivery = (async () => {
+      const account = await db.prepare("SELECT u.id FROM users u JOIN profiles p ON p.id=u.id WHERE u.email=?1 COLLATE NOCASE AND p.active=1").bind(email).first();
+      if (!account) return;
+      const token = randomToken();
+      await db.prepare("INSERT INTO auth_tokens(id,user_id,kind,expires_at) VALUES (?1,?2,'recovery',?3)")
+        .bind(await sha256(token), account.id, nowSec() + RECOVERY_HOURS * 3600).run();
+      await sendPasswordReset(env, email, `${config.origin}/?konto=1&token_hash=${token}&type=recovery`);
+    })().catch((error) => {
+      const reason = /^MAIL_PROVIDER_\d+$/.test(error?.message) ? error.message : "MAIL_DELIVERY_FAILED";
+      console.error("Passwort-E-Mail konnte nicht zugestellt werden:", reason);
+    });
+    if (context) context.waitUntil(delivery); else await delivery;
+    return json({ ok: true, message: "Falls ein aktives Konto zu dieser Adresse besteht, erhältst du eine E-Mail mit einem Link. Prüfe bitte auch deinen Spam-Ordner." });
+  }
+
+  // Operator-only first account for a new installation. Existing administrators
+  // are never replaced, and no default username/password can create an account.
+  if (path === "/api/admin/initialize" && method === "POST") {
+    const b = await body(request);
+    const secret = env.INITIAL_ADMIN_SECRET || "";
+    const email = emailAddress(env.INITIAL_ADMIN_EMAIL);
+    if (secret.length < 32 || !email || !equalStrings(String(b.secret || ""), secret))
+      throw new HttpError(403, "Nicht erlaubt");
+    const config = mailConfig(env);
+    if (!config) throw new HttpError(503, "Bitte zuerst den E-Mailversand einrichten.");
+    if (await db.prepare("SELECT 1 FROM profiles WHERE role='admin' AND active=1").first())
+      throw new HttpError(409, "Es gibt bereits einen aktiven Admin. Bitte dessen Einladung oder Passwort-Wiederherstellung verwenden.");
+    const id = uuid();
+    const link = await tokenLink(db, config.origin, id, "recovery");
+    await db.batch([
+      db.prepare("INSERT INTO admin_initialization(id,created_at) VALUES (1,?1)").bind(new Date().toISOString()),
+      db.prepare("INSERT INTO users(id,email) VALUES (?1,?2)").bind(id,email),
+      db.prepare("INSERT INTO profiles(id,role,active) VALUES (?1,'admin',1)").bind(id),
+      ...link.statements,
+    ]);
+    try { await sendPasswordReset(env,email,link.link); }
+    catch { throw new HttpError(503,"Das Konto ist angelegt, die E-Mail konnte nicht zugestellt werden. Mailkonfiguration prüfen und anschließend Passwort vergessen verwenden."); }
+    return json({ok:true,message:"Das persönliche Admin-Konto wurde angelegt. Der Passwort-Link wurde per E-Mail versendet."});
+  }
+
+  if (path === "/api/data" && method === "GET") {
+    const user = requireRole(await currentUser(request, db));
+    return json(policyFor(user, await loadAll(db)).visible());
+  }
+  if (path === "/api/write" && method === "POST") {
+    const user = requireRole(await currentUser(request, db));
+    return json(await write(db, user, await body(request)));
+  }
+  if (path === "/api/delete" && method === "POST") {
+    const user = requireRole(await currentUser(request, db));
+    return json(await remove(db, user, await body(request)));
+  }
+  if (path === "/api/person" && method === "POST") {
+    const user = requireRole(await currentUser(request, db));
+    return json(await savePerson(db, user, await body(request)));
+  }
+  if (path === "/api/admin" && method === "POST") {
+    const user = requireRole(await currentUser(request, db));
+    return json(await adminAction(db, user, await body(request), url.origin));
+  }
+  if (path === "/api/photos" && method === "POST") {
+    const user = requireRole(await currentUser(request, db));
+    return json(await uploadPhoto(db, user, request, url));
+  }
+  const photo = path.match(/^\/api\/photos\/([0-9a-f-]{36})$/);
+  if (photo && method === "GET") {
+    const user = requireRole(await currentUser(request, db));
+    return photoFile(db, user, photo[1]);
+  }
+  if (photo && method === "DELETE") {
+    const user = requireRole(await currentUser(request, db));
+    if (!policyFor(user, {}).manager) throw new HttpError(403, "Keine Berechtigung");
+    await db.prepare("DELETE FROM photos WHERE id = ?1").bind(photo[1]).run();
+    return json({ ok: true });
+  }
+  if (path === "/api/media" && method === "POST") {
+    const user = requireRole(await currentUser(request, db));
+    const data = await loadAll(db), policy = policyFor(user, data);
+    if (!policy.manager) throw new HttpError(403, "Keine Berechtigung");
+    const boat = url.searchParams.get("boat_id"), person = url.searchParams.get("person_id"), regatta = url.searchParams.get("regatta_id");
+    if ([boat, person, regatta].filter(Boolean).length !== 1 ||
+        (boat && !data.boats.some(r => r.id === boat)) ||
+        (person && !data.people.some(r => r.id === person && r.kind === "child")) ||
+        (regatta && !data.regattas.some(r => r.id === regatta))) fail("Foto-Zuordnung ungültig.");
+    if (person && url.searchParams.get("consent") !== "1") fail("Bitte die Einwilligung für das Kinderfoto bestätigen.");
+    const mime = request.headers.get("Content-Type") || "";
+    if (!PHOTO_TYPES[mime]) fail("Bitte JPEG, PNG oder WebP wählen.");
+    const bytes = await request.arrayBuffer(), v = new Uint8Array(bytes);
+    if (!v.length || v.length > MAX_PHOTO) throw new HttpError(413, "Foto leer oder zu groß.");
+    const valid = mime === "image/jpeg" ? v[0] === 255 && v[1] === 216 && v[2] === 255 : mime === "image/png" ? [137,80,78,71,13,10,26,10].every((b,i)=>v[i]===b) : String.fromCharCode(...v.slice(0,4)) === "RIFF" && String.fromCharCode(...v.slice(8,12)) === "WEBP";
+    if (!valid) fail("Die Datei ist kein gültiges Bild.");
+    const id = uuid();
+    await db.prepare("INSERT INTO media(id,boat_id,person_id,regatta_id,caption,mime,data) VALUES (?1,?2,?3,?4,?5,?6,?7)").bind(id,boat,person,regatta,String(url.searchParams.get("caption") || "").slice(0,300),mime,bytes).run();
+    return json({id});
+  }
+  const media = path.match(/^\/api\/media\/([0-9a-f-]{36})$/);
+  if (media && (method === "GET" || method === "DELETE")) {
+    const user = requireRole(await currentUser(request, db));
+    const data = await loadAll(db), policy = policyFor(user, data), meta = data.media.find(m => m.id === media[1]);
+    if (!meta || !policy.canMedia(meta)) throw new HttpError(404, "Foto nicht gefunden.");
+    if (method === "DELETE") {
+      if (!policy.manager) throw new HttpError(403, "Keine Berechtigung");
+      await db.prepare("DELETE FROM media WHERE id=?1").bind(meta.id).run();
+      return json({ok:true});
+    }
+    const row = await db.prepare("SELECT mime,data FROM media WHERE id=?1").bind(meta.id).first();
+    return new Response(toBytes(row?.data), {headers:{"Content-Type": row!.mime, "Cache-Control":"private, no-store", "X-Content-Type-Options":"nosniff", "Content-Security-Policy":"default-src 'none'"}});
+  }
+  throw new HttpError(404, "Nicht gefunden");
+}
+
+// ---------- Schreiben ----------
+type Conv = (v: unknown) => unknown;
+const str: Conv = (v) => (v == null ? "" : String(v));
+const sailNumber: Conv = (v) => {
+  const normalized = normalizeSailNumber(v);
+  if (normalized === null)
+    throw new HttpError(400, "Segelnummer: GER und fünf oder sechs Ziffern eingeben (z. B. GER 12345).");
+  return normalized;
+};
+const ref: Conv = (v) => (v ? String(v) : null);
+const int: Conv = (v) => {
+  const n = Number(v);
+  if (!Number.isInteger(n)) throw new HttpError(400, "Bitte eine ganze Zahl eingeben.");
+  return n;
+};
+const bool: Conv = (v) => (v ? 1 : 0);
+const day: Conv = (v) => {
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v))
+    throw new HttpError(400, "Bitte ein gültiges Datum eingeben.");
+  return v;
+};
+const instant: Conv = (v) => {
+  const d = new Date(String(v));
+  if (isNaN(d.getTime())) throw new HttpError(400, "Bitte eine gültige Zeit eingeben.");
+  return d.toISOString();
+};
+const oneOf =
+  (...values: string[]): Conv =>
+  (v) => {
+    if (!values.includes(String(v))) throw new HttpError(400, "Ungültige Auswahl.");
+    return String(v);
+  };
+const steps: Conv = (v) => {
+  if (!Array.isArray(v) || v.length !== 5) throw new HttpError(400, "Ungültige Einwinterung.");
+  return JSON.stringify(v.map(Boolean));
+};
+const teamRoles: Conv = (v) => {
+  if (!v || typeof v !== "object" || Array.isArray(v))
+    throw new HttpError(400, "Ungültiges Team.");
+  return JSON.stringify(
+    Object.fromEntries(Object.entries(v).map(([k, x]) => [String(k), String(x ?? "")])),
+  );
+};
+
+type Spec = {
+  cols: Record<string, Conv>;
+  insert: boolean;
+  upsert?: boolean; // Update, sonst Insert mit vorgegebener id
+  may: (p: Policy, next: Row, prev?: Row) => boolean;
+  validate?: (p: Policy, next: Row, prev?: Row) => void;
+};
+const manager = (p: Policy) => p.manager;
+const fail = (m: string) => {
+  throw new HttpError(400, m);
+};
+const SPECS: Record<string, Spec> = {
+  regattas: {
+    cols: {title:str, sailed_on:day, location:str, group_id:ref, report:str, result:str}, insert:true, may:manager,
+    validate: (p,n) => {
+      if (!String(n.title || "").trim() || String(n.title).length > 120) fail("Bitte einen Titel mit maximal 120 Zeichen eingeben.");
+      if (String(n.report || "").length > 10000 || String(n.result || "").length > 1000) fail("Der Bericht ist zu lang.");
+      if (!p.data.groups.some(g=>g.id===n.group_id)) fail("Bitte eine Gruppe wählen.");
+      const date = new Date(n.sailed_on + "T12:00:00Z");
+      if (isNaN(date.getTime()) || date.toISOString().slice(0,10) !== n.sailed_on) fail("Bitte ein gültiges Datum wählen.");
+    },
+  },
+  groups: {
+    cols: { name: str, parent_id: ref },
+    insert: true,
+    may: manager,
+    validate: (p, n) => {
+      if (n.parent_id && (n.parent_id === n.id || p.ancestors(n.parent_id).has(n.id)))
+        fail("Gruppen dürfen keinen Kreis bilden.");
+    },
+  },
+  boats: {
+    cols: { number: int, name: str, sail_number: sailNumber, location: str, season: int, winter_steps: steps },
+    insert: true,
+    may: manager,
+  },
+  winter_teams: { cols: { roles: teamRoles }, insert: false, upsert: true, may: manager },
+  parts: {
+    cols: { condition: oneOf("ok", "missing", "repair", "replace"), note: str },
+    insert: false,
+    may: manager,
+  },
+  assignments: {
+    cols: { boat_id: ref, child_id: ref, starts_on: day, ends_on: day },
+    insert: true,
+    may: manager,
+    validate: (p, n) => {
+      if (n.ends_on < n.starts_on) fail("Das Ende muss nach dem Beginn liegen.");
+      if (p.data.people.find((x) => x.id === n.child_id)?.kind !== "child")
+        fail("Person ist kein Kind.");
+      if (
+        p.data.assignments.some(
+          (a) =>
+            a.id !== n.id &&
+            (a.boat_id === n.boat_id || a.child_id === n.child_id) &&
+            a.starts_on <= n.ends_on &&
+            a.ends_on >= n.starts_on,
+        )
+      )
+        fail("Zuordnungszeiträume überschneiden sich.");
+    },
+  },
+  workshop: {
+    cols: { boat_id: ref, part_id: ref, title: str, note: str, done: bool },
+    insert: true,
+    may: manager,
+    validate: (p, n) => {
+      if (n.part_id && p.data.parts.find((x) => x.id === n.part_id)?.boat_id !== n.boat_id)
+        fail("Teil gehört zu anderem Boot.");
+    },
+  },
+  events: {
+    cols: {
+      title: str,
+      starts_at: instant,
+      ends_at: instant,
+      location: str,
+      kind: oneOf("training", "regatta", "other"),
+      group_id: ref,
+      trainer_id: ref,
+    },
+    insert: true,
+    // Trainer duerfen eigene Termine in ihren Gruppen anlegen und aendern.
+    may: (p, n, prev) => {
+      if (p.manager) return true;
+      const own = (r: Row) =>
+        p.ctx.role === "trainer" && r.trainer_id === p.ctx.person && p.canGroup(r.group_id);
+      return own(n) && (!prev || own(prev));
+    },
+    validate: (p, n) => {
+      if (n.ends_at <= n.starts_at) fail("Das Ende muss nach dem Beginn liegen.");
+      const chain = p.ancestors(n.group_id);
+      if (!p.data.trainer_groups.some((t) => t.trainer_id === n.trainer_id && chain.has(t.group_id)))
+        fail("Trainer gehört nicht zur Gruppe.");
+    },
+  },
+  settings: {
+    cols: { privacy_contact: str, privacy_text: str, retention_months: int },
+    insert: false,
+    may: (p) => p.ctx.role === "admin",
+  },
+};
+const toDb = (table: string, row: Row) => {
+  const out = { ...row };
+  if (table === "boats" && Array.isArray(out.winter_steps))
+    out.winter_steps = JSON.stringify(out.winter_steps);
+  if (table === "workshop") out.done = out.done ? 1 : 0;
+  if (table === "winter_teams" && typeof out.roles === "object")
+    out.roles = JSON.stringify(out.roles);
+  return out;
+};
+
+function upsertStatement(db: D1Database, table: string, values: Row, isInsert: boolean) {
+  const cols = Object.keys(values).filter((c) => c !== "id");
+  if (isInsert) {
+    const all = ["id", ...cols];
+    return db
+      .prepare(
+        `INSERT INTO ${table} (${all.join(", ")}) VALUES (${all.map((_, i) => "?" + (i + 1)).join(", ")})`,
+      )
+      .bind(...all.map((c) => values[c]));
+  }
+  return db
+    .prepare(
+      `UPDATE ${table} SET ${cols.map((c, i) => `${c} = ?${i + 1}`).join(", ")} WHERE id = ?${cols.length + 1}`,
+    )
+    .bind(...cols.map((c) => values[c]), table === "settings" ? 1 : values.id);
+}
+
+async function write(db: D1Database, user: User, b: Row) {
+  const table = String(b.table || "");
+  const spec = SPECS[table];
+  const input = b.row;
+  if (!spec || !input || typeof input !== "object") throw new HttpError(400, "Ungültige Anfrage");
+  const data = await loadAll(db);
+  const p = policyFor(user, data);
+  const id = table === "settings" ? 1 : input.id ? String(input.id) : "";
+  const prevRow =
+    table === "settings" ? data.settings[0] : id ? data[table].find((r) => r.id === id) : undefined;
+  const changes: Row = {};
+  for (const [col, conv] of Object.entries(spec.cols))
+    if (col in input) changes[col] = conv(input[col]);
+  let isInsert: boolean;
+  if (prevRow) isInsert = false;
+  else if (id && spec.upsert) isInsert = true;
+  else if (!id && spec.insert) isInsert = true;
+  else throw new HttpError(id ? 404 : 400, id ? "Eintrag nicht gefunden." : "Ungültige Anfrage");
+  const prev = prevRow ? toDb(table, prevRow) : undefined;
+  const next: Row = { ...(prev || {}), ...changes, id: id || uuid() };
+  // Pruefungen arbeiten mit den Werten, wie sie in der Datenbank stehen.
+  const check = { ...next, ...(table === "settings" ? { id: 1 } : {}) };
+  if (!spec.may(p, check, prev)) throw new HttpError(403, "Keine Berechtigung");
+  spec.validate?.(p, check, prev);
+  const values: Row = { id: next.id, ...changes };
+  if (table === "events" && isInsert) values.created_by = user.uid;
+  const statements: D1PreparedStatement[] = [upsertStatement(db, table, values, isInsert)];
+  if (table === "parts") statements.push(...syncWorkshop(db, data, next));
+  await db.batch(statements);
+  return { id: table === "settings" ? true : next.id };
+}
+
+// Wie der fruehere Trigger parts_workshop: ein Schaden erzeugt genau eine offene
+// Werkstattarbeit, "In Ordnung" schliesst sie.
+function syncWorkshop(db: D1Database, data: Data, part: Row): D1PreparedStatement[] {
+  if (part.condition === "ok")
+    return [
+      db.prepare("UPDATE workshop SET done = 1 WHERE part_id = ?1 AND done = 0").bind(part.id),
+    ];
+  const label = { missing: "fehlt", repair: "Reparatur nötig", replace: "ersetzen" }[
+    part.condition as string
+  ];
+  const title = `${part.name}: ${label}`;
+  const open = data.workshop.find((w) => w.part_id === part.id && !w.done);
+  if (open)
+    return [
+      db
+        .prepare("UPDATE workshop SET title = ?1, note = ?2 WHERE id = ?3")
+        .bind(title, part.note, open.id),
+    ];
+  return [
+    db
+      .prepare("INSERT INTO workshop (id, boat_id, part_id, title, note) VALUES (?1, ?2, ?3, ?4, ?5)")
+      .bind(uuid(), part.boat_id, part.id, title, part.note),
+  ];
+}
+
+const DELETABLE = ["people", "groups", "assignments", "workshop", "events", "regattas"];
+async function remove(db: D1Database, user: User, b: Row) {
+  const table = String(b.table || "");
+  const id = String(b.id || "");
+  if (!DELETABLE.includes(table)) throw new HttpError(400, "Ungültige Anfrage");
+  const data = await loadAll(db);
+  const p = policyFor(user, data);
+  const row = data[table].find((r) => r.id === id);
+  if (!row) throw new HttpError(404, "Eintrag nicht gefunden.");
+  const allowed = table === "events" ? SPECS.events.may(p, row, row) : p.manager;
+  if (!allowed) throw new HttpError(403, "Keine Berechtigung");
+  const statements = [db.prepare(`DELETE FROM ${table} WHERE id = ?1`).bind(id)];
+  // Eltern- und Trainerkonten ohne Person verlieren den Zugang (wie der fruehere Trigger).
+  if (table === "people")
+    statements.unshift(
+      db
+        .prepare(
+          "UPDATE profiles SET active = 0 WHERE person_id = ?1 AND role IN ('parent', 'trainer')",
+        )
+        .bind(id),
+    );
+  await db.batch(statements);
+  return { ok: true };
+}
+
+// Person samt Familien- bzw. Gruppenzuordnungen in einem Schritt (frueher save_person).
+async function savePerson(db: D1Database, user: User, b: Row) {
+  const data = await loadAll(db);
+  const p = policyFor(user, data);
+  if (!p.manager) throw new HttpError(403, "Keine Berechtigung");
+  const payload = b.payload || {};
+  const kind = String(payload.kind || "");
+  if (!["child", "guardian", "trainer"].includes(kind)) fail("Ungültiger Personentyp.");
+  const id = payload.id ? String(payload.id) : uuid();
+  const existing = data.people.find((x) => x.id === id);
+  if (existing && existing.kind !== kind) fail("Personentyp kann nicht geändert werden.");
+  const ids = (v: unknown) => [...new Set((Array.isArray(v) ? v : []).map(String))];
+  const related = ids(b.related_ids);
+  const groups = ids(b.group_ids);
+  const kindOf = (x: string) => data.people.find((q) => q.id === x)?.kind;
+  if (kind === "child" && related.some((x) => kindOf(x) !== "guardian"))
+    fail("Ungültige Kind–Eltern-Zuordnung.");
+  if (kind === "guardian" && related.some((x) => kindOf(x) !== "child"))
+    fail("Ungültige Kind–Eltern-Zuordnung.");
+  const statements = [
+    db
+      .prepare(
+        `INSERT INTO people (id, name, kind, email, phone, group_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT (id) DO UPDATE SET name = excluded.name, email = excluded.email,
+           phone = excluded.phone, group_id = excluded.group_id`,
+      )
+      .bind(
+        id,
+        String(payload.name ?? ""),
+        kind,
+        String(payload.email ?? ""),
+        String(payload.phone ?? ""),
+        payload.group_id ? String(payload.group_id) : null,
+      ),
+  ];
+  if (kind === "child") {
+    statements.push(db.prepare("DELETE FROM guardians WHERE child_id = ?1").bind(id));
+    for (const g of related)
+      statements.push(
+        db.prepare("INSERT INTO guardians (child_id, guardian_id) VALUES (?1, ?2)").bind(id, g),
+      );
+  } else if (kind === "guardian") {
+    statements.push(db.prepare("DELETE FROM guardians WHERE guardian_id = ?1").bind(id));
+    for (const c of related)
+      statements.push(
+        db.prepare("INSERT INTO guardians (child_id, guardian_id) VALUES (?1, ?2)").bind(c, id),
+      );
+  } else {
+    statements.push(db.prepare("DELETE FROM trainer_groups WHERE trainer_id = ?1").bind(id));
+    for (const g of groups)
+      statements.push(
+        db.prepare("INSERT INTO trainer_groups (trainer_id, group_id) VALUES (?1, ?2)").bind(id, g),
+      );
+  }
+  await db.batch(statements);
+  return { id };
+}
+
+// ---------- Konten (frueher Supabase-Function "admin") ----------
+async function adminAction(db: D1Database, user: User & { role: Role }, b: Row, origin: string) {
+  if (user.role !== "admin" && user.role !== "youth") throw new HttpError(403, "Keine Berechtigung");
+  if (b.action === "invite") {
+    const role = String(b.role || "");
+    if (!roles.includes(role) || (user.role !== "admin" && role !== "parent"))
+      throw new HttpError(403, "Diese Rolle darf nur ein Admin einladen.");
+    const person = await db
+      .prepare("SELECT * FROM people WHERE id = ?1")
+      .bind(String(b.person_id || ""))
+      .first();
+    if (!person || !person.email || !canInvite(user.role, role, person.kind))
+      fail("Person und E-Mail zuerst passend anlegen.");
+    const email = String(person!.email).trim().toLowerCase();
+    if (await db.prepare("SELECT 1 AS x FROM profiles WHERE person_id = ?1").bind(person!.id).first())
+      throw new HttpError(409, "Person hat bereits ein Konto. In der Kontenliste einen neuen Link erzeugen.");
+    if (await db.prepare("SELECT 1 AS x FROM users WHERE email = ?1").bind(email).first())
+      throw new HttpError(409, "Diese E-Mail hat bereits ein Konto. In der Kontenliste einen neuen Link erzeugen.");
+    const id = uuid();
+    const { link, statements } = await tokenLink(db, origin, id, "invite");
+    await db.batch([
+      db.prepare("INSERT INTO users (id, email) VALUES (?1, ?2)").bind(id, email),
+      db
+        .prepare("INSERT INTO profiles (id, person_id, role, active) VALUES (?1, ?2, ?3, 1)")
+        .bind(id, person!.id, role),
+      ...statements,
+    ]);
+    return { ok: true, link, email };
+  }
+  if (user.role !== "admin") throw new HttpError(403, "Nur für Admins");
+  if (b.action === "accounts") {
+    const { results } = await db
+      .prepare(
+        `SELECT p.id, p.role, p.active, p.person_id, u.email AS login, u.pw_hash IS NOT NULL AS ready,
+                pe.name AS person_name, pe.email AS person_email
+         FROM profiles p JOIN users u ON u.id = p.id LEFT JOIN people pe ON pe.id = p.person_id
+         ORDER BY p.role, u.email`,
+      )
+      .all();
+    return {
+      accounts: results.map((a) => ({
+        id: a.id,
+        role: a.role,
+        active: !!a.active,
+        person_id: a.person_id,
+        email: a.login,
+        ready: !!a.ready,
+        people: a.person_id ? { name: a.person_name, email: a.person_email } : null,
+      })),
+    };
+  }
+  const targetId = String(b.id || "");
+  const target = await db
+    .prepare(
+      "SELECT p.*, u.pw_hash IS NOT NULL AS ready FROM profiles p JOIN users u ON u.id = p.id WHERE p.id = ?1",
+    )
+    .bind(targetId)
+    .first();
+  if (!target) throw new HttpError(404, "Konto nicht gefunden.");
+  if (b.action === "link") {
+    const { link, statements } = await tokenLink(
+      db,
+      origin,
+      targetId,
+      target.ready ? "recovery" : "invite",
+    );
+    await db.batch(statements);
+    return { ok: true, link };
+  }
+  if (!canManageAccount(user.role, user.uid, targetId))
+    fail("Das eigene Konto hier nicht ändern oder löschen.");
+  const keepLastAdmin = async (removesAdmin: boolean) => {
+    if (target.role !== "admin" || !target.active || !removesAdmin) return;
+    const other = await db
+      .prepare("SELECT 1 AS x FROM profiles WHERE role = 'admin' AND active = 1 AND id <> ?1")
+      .bind(targetId)
+      .first();
+    if (!other) fail("Mindestens ein aktiver Admin muss erhalten bleiben.");
+  };
+  if (b.action === "update") {
+    const role = String(b.role || "");
+    if (!roles.includes(role) || typeof b.active !== "boolean") fail("Ungültige Rolle");
+    let active = b.active;
+    const person = target.person_id
+      ? await db.prepare("SELECT kind FROM people WHERE id = ?1").bind(target.person_id).first()
+      : null;
+    if (!person && (role === "parent" || role === "trainer")) active = false;
+    else if (
+      (role === "parent" && person?.kind !== "guardian") ||
+      (role === "trainer" && person?.kind !== "trainer")
+    )
+      fail("Kontorolle passt nicht zur Person.");
+    await keepLastAdmin(role !== "admin" || !active);
+    await db
+      .prepare("UPDATE profiles SET role = ?1, active = ?2 WHERE id = ?3")
+      .bind(role, active ? 1 : 0, targetId)
+      .run();
+    return { ok: true };
+  }
+  if (b.action === "delete") {
+    await keepLastAdmin(true);
+    await db.prepare("DELETE FROM users WHERE id = ?1").bind(targetId).run();
+    return { ok: true };
+  }
+  fail("Unbekannte Aktion");
+}
+
+// ---------- Fotos ----------
+async function uploadPhoto(db: D1Database, user: User, request: Request, url: URL) {
+  const data = await loadAll(db);
+  const p = policyFor(user, data);
+  if (!p.manager) throw new HttpError(403, "Keine Berechtigung");
+  const mime = (request.headers.get("Content-Type") || "").split(";")[0].trim();
+  const ext = PHOTO_TYPES[mime];
+  if (!ext) fail("Bitte JPEG, PNG oder WebP hochladen.");
+  const bytes = await request.arrayBuffer();
+  if (!bytes.byteLength) fail("Das Foto ist leer.");
+  if (bytes.byteLength > MAX_PHOTO)
+    throw new HttpError(413, "Das Foto ist zu groß, bitte erneut versuchen.");
+  const boat = url.searchParams.get("boat_id") || "";
+  const part = url.searchParams.get("part_id") || null;
+  const job = url.searchParams.get("workshop_id") || null;
+  if (
+    !data.boats.some((x) => x.id === boat) ||
+    (part && data.parts.find((x) => x.id === part)?.boat_id !== boat) ||
+    (job && data.workshop.find((x) => x.id === job)?.boat_id !== boat)
+  )
+    fail("Foto-Zuordnung ungültig.");
+  const id = uuid();
+  const path = `${boat}/${id}.${ext}`;
+  await db
+    .prepare(
+      "INSERT INTO photos (id, boat_id, workshop_id, part_id, path, mime, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )
+    .bind(id, boat, job, part, path, mime, bytes)
+    .run();
+  return { id, path };
+}
+// D1 liefert BLOBs je nach Version als ArrayBuffer oder Zahlen-Array.
+function toBytes(v: unknown): Uint8Array<ArrayBuffer> {
+  if (v instanceof ArrayBuffer) return new Uint8Array(v);
+  if (ArrayBuffer.isView(v))
+    return Uint8Array.from(new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
+  if (Array.isArray(v)) return Uint8Array.from(v as number[]);
+  return new Uint8Array();
+}
+async function photoFile(db: D1Database, user: User, id: string) {
+  const meta = await db
+    .prepare("SELECT boat_id, mime FROM photos WHERE id = ?1")
+    .bind(id)
+    .first();
+  // Fremde Fotos wie nicht vorhandene behandeln.
+  if (!meta || !policyFor(user, await loadAll(db)).canBoat(meta.boat_id))
+    throw new HttpError(404, "Foto nicht gefunden.");
+  const row = await db.prepare("SELECT data FROM photos WHERE id = ?1").bind(id).first();
+  return new Response(toBytes(row?.data), {
+    headers: {
+      "Content-Type": meta.mime,
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "default-src 'none'",
+    },
+  });
+}

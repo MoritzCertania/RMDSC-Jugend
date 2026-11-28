@@ -1,0 +1,40 @@
+name: Automatisch übernehmen
+# Pull Requests auf main (z. B. von Codex) werden geprüft und bei Erfolg
+# automatisch gemergt. Danach veröffentlicht Cloudflare die neue Version.
+# Schlagen Tests oder Build fehl, bleibt der Pull Request offen und nichts
+# geht live.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+permissions:
+  contents: write
+  pull-requests: write
+concurrency:
+  group: automerge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  merge:
+    # Nur Zweige aus diesem Repo, keine Forks.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npm run build:worker
+      - name: Pull Request übernehmen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if [ "$(gh pr view "$PR" --json isDraft -q .isDraft)" = "true" ]; then
+            gh pr ready "$PR"
+          fi
+          gh pr merge "$PR" --squash --delete-branch

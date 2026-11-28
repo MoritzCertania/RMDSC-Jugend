@@ -1,0 +1,42 @@
+{
+  // Alles auf Cloudflare, im Gratis-Tarif:
+  //   Worker      worker/index.ts beantwortet /api/* (Anmeldung, Daten, Fotos)
+  //   Assets      die gebaute App aus dist/
+  //   D1          Datenbank inkl. verkleinerter Fotos (Binding DB)
+  //
+  // Dashboard (Workers & Pages -> rmdsc-jugend -> Settings -> Build):
+  //   Build-Befehl:          npm run build
+  //   Bereitstellungsbefehl: npx wrangler deploy
+  //   Production branch:     main (nach Verbindung mit dem neuen Repository)
+  // Die D1-Datenbank legt wrangler beim ersten Deploy selbst an (keine ID noetig),
+  // das Schema richtet der Worker beim ersten Aufruf ein (worker/schema.ts).
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "rmdsc-jugend",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-10-01",
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    // Unbekannte Pfade liefern index.html (Routing in der App).
+    "not_found_handling": "single-page-application",
+    // Nur /api/* laeuft durch den Worker, alles andere kommt direkt als Datei.
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "rmdsc-jugend"
+    }
+  ],
+  // Einstellungen des neuen Accounts beim Deploy beibehalten.
+  // APP_ORIGIN als Secret mit der neuen App-Adresse hinterlegen.
+  "keep_vars": true,
+  // E-Mailversand: RESEND_API_KEY als Secret, MAIL_FROM als verifizierten Absender
+  // im Cloudflare-Dashboard setzen. Keine Zugangsdaten hier eintragen.
+  "observability": { "enabled": true },
+  // Bis eine Vereins-Subdomain verbunden ist, laeuft die App unter
+  // rmdsc-jugend.<konto>.workers.dev. Vorschauadressen je Version aus,
+  // damit es keine weiteren oeffentlichen Kopien gibt.
+  "workers_dev": true,
+  "preview_urls": false
+}
