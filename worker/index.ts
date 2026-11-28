@@ -1,6 +1,7 @@
 // Cloudflare Worker: liefert die App aus (statische Assets) und beantwortet /api/*.
 // Ersetzt Supabase (Anmeldung, Datenbank, Fotospeicher, Admin-Function).
 // Daten liegen in D1, Fotos verkleinert als BLOB ebenfalls in D1.
+import { chatRoutes, type ChatUser } from "./chat.ts";
 import { ensureSchema } from "./schema.ts";
 import { normalizeSailNumber } from "../src/boats.ts";
 import { emailAddress, mailConfig, sendPasswordReset } from "./mail.ts";
@@ -30,6 +31,7 @@ import {
 } from "./types.ts";
 
 const TABLES = [
+  "boat_types", "training_registrations", "shopping_items",
   "regattas", "media",
   "groups",
   "people",
@@ -44,7 +46,7 @@ const TABLES = [
   "settings",
 ];
 const SELECT: Record<string, string> = {
-  boats: "SELECT id, number, name, sail_number, location, season FROM boats ORDER BY number",
+  boats: "SELECT id, number, name, sail_number, location, season, type_id FROM boats ORDER BY number",
   media: "SELECT id, boat_id, person_id, regatta_id, caption, created_at FROM media ORDER BY created_at DESC, id",
   photos:
     "SELECT id, boat_id, workshop_id, part_id, path, created_at FROM photos ORDER BY created_at",
@@ -72,7 +74,7 @@ type User = {
 export default {
   async fetch(request: Request, env: Env, context?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
-    if (!url.pathname.startsWith("/api/")) return env.ASSETS.fetch(request);
+    if (!url.pathname.startsWith("/api/") && !url.pathname.startsWith("/oauth/") && !url.pathname.startsWith("/.well-known/") && url.pathname !== "/mcp") return env.ASSETS.fetch(request);
     // Betriebscheck ohne Daten: ist D1 angebunden, lief die Einrichtung durch?
     if (url.pathname === "/api/health") {
       if (!env.DB) return json({ ok: false, error: "D1-Binding DB fehlt" }, 500);
@@ -85,6 +87,20 @@ export default {
     }
     try {
       await ensureSchema(env.DB);
+      const chat = await chatRoutes(request,env,{
+        session:async r=>{const u=await currentUser(r,env.DB);return u?.role&&!u.passwordOnly?{uid:u.uid,email:u.email,role:u.role}:null},
+        user:async id=>{const u=await chatUser(env.DB,id);return u?{uid:u.uid,email:u.email,role:u.role!}:null},
+        login:async(email,password)=>{
+          email=email.trim().toLowerCase();const key="login:"+email;await checkRate(env.DB,key);
+          const row=await env.DB.prepare("SELECT id,pw_hash FROM users WHERE email=?1").bind(email).first();
+          if(!await verifyPassword(password,row?.pw_hash)||!row){await failed(env.DB,key);throw new HttpError(401,"E-Mail oder Passwort ist falsch.");}
+          const u=await chatUser(env.DB,row.id);if(!u)throw new HttpError(403,"Dein Zugang ist nicht aktiv.");
+          await env.DB.prepare("DELETE FROM login_failures WHERE key=?1").bind(key).run();
+          return {uid:u.uid,email:u.email,role:u.role!};
+        },
+        call:(u,name,args)=>chatAction(env.DB,u,name,args,url.origin),
+      });
+      if(chat)return chat;
       return await handle(request, env, url, context);
     } catch (e) {
       if (e instanceof HttpError) return json({ error: e.message }, e.status);
@@ -114,7 +130,7 @@ function friendly(e: unknown) {
   const m = String((e as Error)?.message || e);
   if (/TOKEN_ALREADY_USED/.test(m)) return "Der Link wurde bereits verwendet. Bitte fordere einen neuen an.";
   if (/UNIQUE constraint failed: boats\.number/.test(m))
-    return "Diese Opti-Nummer ist schon vergeben.";
+    return "Diese Bootsnummer ist schon vergeben.";
   if (/UNIQUE constraint failed: groups\.name/.test(m))
     return "Eine Gruppe mit diesem Namen gibt es schon.";
   if (/UNIQUE constraint failed: workshop\.part_id/.test(m))
@@ -139,6 +155,8 @@ async function body(request: Request): Promise<Row> {
 }
 
 function fromDb(table: string, row: Row): Row {
+  if (table === "people") return {...row, kind:row.member_only ? "member" : row.kind};
+  if (table === "boat_types") return {...row,parts:JSON.parse(row.parts)};
   if (table === "workshop") return { ...row, done: !!row.done };
   if (table === "settings") return { ...row, id: true };
   return row;
@@ -176,6 +194,9 @@ async function currentUser(request: Request, db: D1Database): Promise<User | nul
         person_id: row.person_id,
       }
     : null;
+  if (profile?.active && row.purpose !== "password" && !profile.person_id && ["admin","youth"].includes(profile.role)) {
+    profile.person_id=await ensureMemberPerson(db,row.uid,row.email);
+  }
   return {
     uid: row.uid,
     email: row.email,
@@ -348,6 +369,8 @@ async function handle(request: Request, env: Env, url: URL, context?: ExecutionC
         .bind(user.uid, user.sessionId),
       db.prepare("UPDATE sessions SET purpose='full', expires_at=?1 WHERE id=?2").bind(nowSec() + SESSION_DAYS * 86400, user.sessionId),
       db.prepare("DELETE FROM auth_tokens WHERE user_id=?1").bind(user.uid),
+      db.prepare("DELETE FROM oauth_access WHERE user_id=?1").bind(user.uid),
+      db.prepare("DELETE FROM oauth_refresh WHERE user_id=?1").bind(user.uid),
     ]);
     return json({ ok: true });
   }
@@ -421,6 +444,30 @@ async function handle(request: Request, env: Env, url: URL, context?: ExecutionC
   if (path === "/api/person" && method === "POST") {
     const user = requireRole(await currentUser(request, db));
     return json(await savePerson(db, user, await body(request)));
+  }
+  if (path === "/api/chat/connections" && (method === "GET" || method === "POST")) {
+    const user=requireRole(await currentUser(request,db));
+    if(method==="POST") {
+      const b=await body(request);
+      await db.batch([db.prepare("DELETE FROM oauth_access WHERE user_id=?1 AND grant_id=?2").bind(user.uid,String(b.grant_id||"")),db.prepare("DELETE FROM oauth_refresh WHERE user_id=?1 AND grant_id=?2").bind(user.uid,String(b.grant_id||""))]);
+    }
+    const rows=await db.prepare("SELECT t.grant_id,c.name,MAX(t.expires_at) AS expires_at FROM oauth_refresh t JOIN oauth_clients c ON c.id=t.client_id WHERE t.user_id=?1 AND t.expires_at>?2 GROUP BY t.grant_id,c.name").bind(user.uid,nowSec()).all();
+    return json({connections:rows.results,plugin_url:env.CHATGPT_PLUGIN_URL||null});
+  }
+  if (path === "/api/profile" && (method === "GET" || method === "POST")) {
+    const user = requireRole(await currentUser(request, db));
+    if (!user.profile?.person_id) throw new HttpError(409,"Bitte dein Konto durch einen Admin mit einer Person verknüpfen lassen.");
+    if (method === "POST") {
+      const b=await body(request),first=String(b.first_name||"").trim(),last=String(b.last_name||"").trim(),phone=String(b.phone||"").trim();
+      if (!first || !last || first.length>60 || last.length>60 || first.length+last.length+1>120 || phone.length>60) fail("Bitte Vorname, Nachname und eine gültige Telefonnummer eingeben.");
+      await db.prepare("UPDATE people SET first_name=?1,last_name=?2,name=?3,phone=?4 WHERE id=?5").bind(first,last,first+" "+last,phone,user.profile.person_id).run();
+    }
+    const person=await db.prepare("SELECT * FROM people WHERE id=?1").bind(user.profile.person_id).first();
+    return json({person:person?fromDb("people",person):null});
+  }
+  if (path === "/api/training-registration" && method === "POST") {
+    const user=requireRole(await currentUser(request,db));
+    return json(await registerTraining(db,user,await body(request)));
   }
   if (path === "/api/admin" && method === "POST") {
     const user = requireRole(await currentUser(request, db));
@@ -522,6 +569,26 @@ const fail = (m: string) => {
   throw new HttpError(400, m);
 };
 const SPECS: Record<string, Spec> = {
+  shopping_items:{
+    cols:{boat_id:ref,title:str,quantity:str,note:str,supplier:str,status:oneOf('needed','ordered','delivered')},insert:true,
+    may:(p,n,prev)=>{
+      if(p.manager)return true;
+      return !!p.ctx.role && (!prev || (prev.created_by===p.ctx.uid && prev.status==='needed')) && (n.status||'needed')==='needed' && (!n.boat_id||p.canBoat(n.boat_id)) && (!prev?.boat_id||p.canBoat(prev.boat_id));
+    },
+    validate:(p,n)=>{
+      if(!String(n.title||'').trim()||String(n.title).length>160)fail('Bitte einen Einkaufstitel mit maximal 160 Zeichen eingeben.');
+      if(n.quantity!==undefined&&(!String(n.quantity).trim()||String(n.quantity).length>60))fail('Bitte eine Menge mit maximal 60 Zeichen eingeben.');
+      if(String(n.note||'').length>2000||String(n.supplier||'').length>200)fail('Notiz oder Lieferant ist zu lang.');
+      if(n.boat_id&&!p.data.boats.some(b=>b.id===n.boat_id))fail('Boot nicht gefunden.');
+    },
+  },
+  boat_types: {
+    cols:{name:str,parts:v=>{
+      if (!Array.isArray(v)||!v.length||v.length>30||v.some(x=>typeof x!=="string"||!x.trim()||x.length>80)) fail("Bitte 1 bis 30 Teilebezeichnungen angeben.");
+      return JSON.stringify([...new Set((v as string[]).map(x=>x.trim()))]);
+    }},insert:true,may:manager,
+    validate:(_p,n)=>{if(!String(n.name||"").trim()||String(n.name).length>80)fail("Bitte einen Bootstyp mit maximal 80 Zeichen angeben.");},
+  },
   regattas: {
     cols: {title:str, sailed_on:day, location:str, group_id:ref, report:str, result:str}, insert:true, may:manager,
     validate: (p,n) => {
@@ -542,9 +609,12 @@ const SPECS: Record<string, Spec> = {
     },
   },
   boats: {
-    cols: { number: int, name: str, sail_number: sailNumber, location: str, season: int },
+    cols: { number: int, name: str, sail_number: sailNumber, location: str, season: int, type_id:ref },
     insert: true,
-    may: manager,
+    may: manager,    validate:(p,n,prev)=>{
+      if(!p.data.boat_types.some(t=>t.id===(n.type_id||"opti")))fail("Bitte einen vorhandenen Bootstyp wählen.");
+      if(prev && n.type_id!==prev.type_id)fail("Der Bootstyp kann nach Anlage nicht geändert werden; Teile bleiben damit korrekt zugeordnet.");
+    },
   },
   parts: {
     cols: { condition: oneOf("ok", "missing", "repair", "replace"), note: str },
@@ -613,6 +683,7 @@ const SPECS: Record<string, Spec> = {
 };
 const toDb = (table: string, row: Row) => {
   const out = { ...row };
+  if (table === "boat_types" && Array.isArray(out.parts)) out.parts=JSON.stringify(out.parts);
   if (table === "workshop") out.done = out.done ? 1 : 0;
   return out;
 };
@@ -634,14 +705,14 @@ function upsertStatement(db: D1Database, table: string, values: Row, isInsert: b
     .bind(...cols.map((c) => values[c]), table === "settings" ? 1 : values.id);
 }
 
-async function write(db: D1Database, user: User, b: Row) {
+async function write(db: D1Database, user: User, b: Row, snapshot?: Data) {
   const table = String(b.table || "");
   const spec = SPECS[table];
   const input = b.row;
   if (!spec || !input || typeof input !== "object") throw new HttpError(400, "Ungültige Anfrage");
   if (table === "boats" && "winter_steps" in input)
     throw new HttpError(400, "Dieses Bootsfeld wird nicht mehr unterstützt.");
-  const data = await loadAll(db);
+  const data = snapshot ?? await loadAll(db);
   const p = policyFor(user, data);
   const id = table === "settings" ? 1 : input.id ? String(input.id) : "";
   const prevRow =
@@ -662,8 +733,23 @@ async function write(db: D1Database, user: User, b: Row) {
   spec.validate?.(p, check, prev);
   const values: Row = { id: next.id, ...changes };
   if (table === "events" && isInsert) values.created_by = user.uid;
+  if(table==='shopping_items') {
+    if(isInsert){values.created_by=user.uid;values.status=values.status||'needed';values.quantity=values.quantity||'1';}
+    const status=values.status||prev?.status||'needed';
+    if(isInsert||status!==prev?.status) {
+      values.ordered_at=status==='needed'?null:prev?.ordered_at||new Date().toISOString();
+      values.delivered_at=status==='delivered'?new Date().toISOString():null;
+    }
+  }
+
+  if (table === "boats" && isInsert) { values.type_id=values.type_id||"opti"; values.season=values.season||Number(berlinToday().slice(0,4)); values.number=values.number||Math.max(0,...data.boats.map(b=>b.number))+1; }
+
   const statements: D1PreparedStatement[] = [upsertStatement(db, table, values, isInsert)];
   if (table === "parts") statements.push(...syncWorkshop(db, data, next));
+  if (table === "boats" && isInsert) {
+    const type=data.boat_types.find(t=>t.id===values.type_id)!;
+    statements.push(...type.parts.map((name:string)=>db.prepare("INSERT INTO parts(id,boat_id,name) VALUES (?1,?2,?3)").bind(uuid(),next.id,name)));
+  }
   await db.batch(statements);
   return { id: table === "settings" ? true : next.id };
 }
@@ -693,17 +779,19 @@ function syncWorkshop(db: D1Database, data: Data, part: Row): D1PreparedStatemen
   ];
 }
 
-const DELETABLE = ["people", "groups", "assignments", "workshop", "events", "regattas"];
-async function remove(db: D1Database, user: User, b: Row) {
+const DELETABLE = ["people", "groups", "assignments", "workshop", "events", "regattas", "shopping_items"];
+async function remove(db: D1Database, user: User, b: Row, snapshot?: Data) {
   const table = String(b.table || "");
   const id = String(b.id || "");
   if (!DELETABLE.includes(table)) throw new HttpError(400, "Ungültige Anfrage");
-  const data = await loadAll(db);
+  const data = snapshot ?? await loadAll(db);
   const p = policyFor(user, data);
   const row = data[table].find((r) => r.id === id);
   if (!row) throw new HttpError(404, "Eintrag nicht gefunden.");
-  const allowed = table === "events" ? SPECS.events.may(p, row, row) : p.manager;
+  const allowed = table === "events" ? SPECS.events.may(p, row, row) : table === "shopping_items" ? SPECS.shopping_items.may(p,row,row) : p.manager;
   if (!allowed) throw new HttpError(403, "Keine Berechtigung");
+  if(table==='people' && await db.prepare("SELECT id FROM profiles WHERE person_id=?1 AND active=1 AND role IN ('admin','youth') LIMIT 1").bind(id).first())
+    fail("Diese Person gehört zu einem aktiven Leitungskonto. Bitte zuerst das zugehörige Konto verwalten.");
   const statements = [db.prepare(`DELETE FROM ${table} WHERE id = ?1`).bind(id)];
   // Eltern- und Trainerkonten ohne Person verlieren den Zugang (wie der fruehere Trigger).
   if (table === "people")
@@ -719,13 +807,13 @@ async function remove(db: D1Database, user: User, b: Row) {
 }
 
 // Person samt Familien- bzw. Gruppenzuordnungen in einem Schritt (frueher save_person).
-async function savePerson(db: D1Database, user: User, b: Row) {
-  const data = await loadAll(db);
+async function savePerson(db: D1Database, user: User, b: Row, snapshot?: Data) {
+  const data = snapshot ?? await loadAll(db);
   const p = policyFor(user, data);
   if (!p.manager) throw new HttpError(403, "Keine Berechtigung");
   const payload = b.payload || {};
   const kind = String(payload.kind || "");
-  if (!["child", "guardian", "trainer"].includes(kind)) fail("Ungültiger Personentyp.");
+  if (!["child", "guardian", "trainer", "member"].includes(kind)) fail("Ungültiger Personentyp.");
   const id = payload.id ? String(payload.id) : uuid();
   const existing = data.people.find((x) => x.id === id);
   if (existing && existing.kind !== kind) fail("Personentyp kann nicht geändert werden.");
@@ -737,20 +825,27 @@ async function savePerson(db: D1Database, user: User, b: Row) {
     fail("Ungültige Kind–Eltern-Zuordnung.");
   if (kind === "guardian" && related.some((x) => kindOf(x) !== "child"))
     fail("Ungültige Kind–Eltern-Zuordnung.");
+  const legacy=String(payload.name||"").trim();
+  const first=String(payload.first_name ?? (legacy.split(/\s+/)[0]||"")).trim(),last=String(payload.last_name ?? legacy.split(/\s+/).slice(1).join(" ")).trim();
+  if (!first || first.length>60 || last.length>60 || first.length+last.length+1>120 || (("first_name" in payload || "last_name" in payload) && !last)) fail("Bitte Vorname und Nachname mit jeweils maximal 60 Zeichen eingeben.");
+  if (payload.email && !emailAddress(payload.email))fail("Bitte eine gültige E-Mail-Adresse eingeben.");
+  if (String(payload.email||"").length>254 || String(payload.phone||"").length>60) fail("Kontaktangaben sind zu lang.");
+  if(kind==="member" && (related.length||groups.length))fail("Mitglieder erhalten hier keine Familien- oder Trainerzuordnungen.");
   const statements = [
     db
       .prepare(
-        `INSERT INTO people (id, name, kind, email, phone, group_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+        `INSERT INTO people (id, name, kind, email, phone, group_id,first_name,last_name,member_only) VALUES (?1, ?2, ?3, ?4, ?5, ?6,?7,?8,?9)
          ON CONFLICT (id) DO UPDATE SET name = excluded.name, email = excluded.email,
-           phone = excluded.phone, group_id = excluded.group_id`,
+           phone = excluded.phone, group_id = excluded.group_id,first_name=excluded.first_name,last_name=excluded.last_name,member_only=excluded.member_only`,
       )
       .bind(
         id,
-        String(payload.name ?? ""),
-        kind,
+        [first,last].filter(Boolean).join(" "),
+        kind === "member" ? "guardian" : kind,
         String(payload.email ?? ""),
         String(payload.phone ?? ""),
         payload.group_id ? String(payload.group_id) : null,
+        first,last,kind === "member" ? 1 : 0,
       ),
   ];
   if (kind === "child") {
@@ -765,7 +860,7 @@ async function savePerson(db: D1Database, user: User, b: Row) {
       statements.push(
         db.prepare("INSERT INTO guardians (child_id, guardian_id) VALUES (?1, ?2)").bind(c, id),
       );
-  } else {
+  } else if(kind === "trainer") {
     statements.push(db.prepare("DELETE FROM trainer_groups WHERE trainer_id = ?1").bind(id));
     for (const g of groups)
       statements.push(
@@ -787,7 +882,7 @@ async function adminAction(db: D1Database, user: User & { role: Role }, b: Row, 
       .prepare("SELECT * FROM people WHERE id = ?1")
       .bind(String(b.person_id || ""))
       .first();
-    if (!person || !person.email || !canInvite(user.role, role, person.kind))
+    if (!person || !person.email || !canInvite(user.role, role, person.member_only ? "member" : person.kind))
       fail("Person und E-Mail zuerst passend anlegen.");
     const email = String(person!.email).trim().toLowerCase();
     if (await db.prepare("SELECT 1 AS x FROM profiles WHERE person_id = ?1").bind(person!.id).first())
@@ -860,11 +955,11 @@ async function adminAction(db: D1Database, user: User & { role: Role }, b: Row, 
     if (!roles.includes(role) || typeof b.active !== "boolean") fail("Ungültige Rolle");
     let active = b.active;
     const person = target.person_id
-      ? await db.prepare("SELECT kind FROM people WHERE id = ?1").bind(target.person_id).first()
+      ? await db.prepare("SELECT kind,member_only FROM people WHERE id = ?1").bind(target.person_id).first()
       : null;
     if (!person && (role === "parent" || role === "trainer")) active = false;
     else if (
-      (role === "parent" && person?.kind !== "guardian") ||
+      (role === "parent" && (person?.kind !== "guardian" || person?.member_only)) ||
       (role === "trainer" && person?.kind !== "trainer")
     )
       fail("Kontorolle passt nicht zur Person.");
@@ -939,4 +1034,89 @@ async function photoFile(db: D1Database, user: User, id: string) {
       "Content-Security-Policy": "default-src 'none'",
     },
   });
+}
+
+async function registerTraining(db:D1Database,user:User,b:Row,snapshot?:Data) {
+  const d=snapshot??await loadAll(db),p=policyFor(user,d),event=d.events.find(e=>e.id===b.event_id),child=d.people.find(c=>c.id===b.child_id);
+  if(!event || !p.canGroup(event.group_id) || !child || child.kind!=="child" || !p.canChild(child.id))throw new HttpError(404,"Training oder Kind nicht gefunden.");
+  const owns=p.manager || (user.role==="parent"&&d.guardians.some(g=>g.guardian_id===user.profile?.person_id&&g.child_id===child.id)) || (user.role==="trainer"&&p.canGroup(child.group_id));
+  if(!owns)throw new HttpError(403,"Keine Berechtigung");
+  if(event.kind!=="training"||!child.group_id||!p.ancestors(child.group_id).has(event.group_id))fail("Dieses Training passt nicht zur Gruppe des Kindes.");
+  if(new Date(event.starts_at).getTime()<=Date.now())fail("Dieses Training hat bereits begonnen.");
+  if(!["registered","cancelled"].includes(b.status))fail("Ungültiger Anmeldestatus.");
+  const id=uuid();
+  await db.prepare("INSERT INTO training_registrations(id,event_id,child_id,status,registered_by) VALUES (?1,?2,?3,?4,?5) ON CONFLICT(event_id,child_id) DO UPDATE SET status=excluded.status,registered_by=excluded.registered_by,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')").bind(id,event.id,child.id,b.status,user.uid).run();
+  return {id:(await db.prepare("SELECT id FROM training_registrations WHERE event_id=?1 AND child_id=?2").bind(event.id,child.id).first())!.id,status:b.status};
+}
+
+// Bearer-Identität wird bei jedem Aufruf erneut geprüft: Sperren und Rollenänderungen
+// wirken sofort auch für bereits verbundene ChatGPT-Konten.
+async function ensureMemberPerson(db:D1Database,id:string,email:string){
+  const personId='account-'+id;
+  await db.batch([
+    db.prepare("INSERT INTO people(id,name,kind,email,member_only) VALUES (?1,?2,'guardian',?2,1) ON CONFLICT(id) DO NOTHING").bind(personId,email),
+    db.prepare("UPDATE profiles SET person_id=?1 WHERE id=?2 AND person_id IS NULL").bind(personId,id),
+  ]);
+  return personId;
+}
+async function chatUser(db:D1Database,id:string):Promise<User|null>{
+  const r=await db.prepare("SELECT u.id,u.email,p.role,p.person_id,p.active FROM users u JOIN profiles p ON p.id=u.id WHERE u.id=?1 AND p.active=1").bind(id).first();
+  if(r&&!r.person_id&&['admin','youth'].includes(r.role))r.person_id=await ensureMemberPerson(db,r.id,r.email);
+  return r?{uid:r.id,email:r.email,role:r.role as Role,profile:{id:r.id,person_id:r.person_id,role:r.role,active:true},passwordOnly:false,sessionId:""}:null;
+}
+async function chatAction(db:D1Database,actor:ChatUser,name:string,a:Row,origin:string){
+  const user=await chatUser(db,actor.uid);if(!user)throw new HttpError(403,"Dein Zugang ist nicht aktiv.");
+  const d=await loadAll(db),p=policyFor(user,d),v=p.visible();
+  const compact=(x:unknown)=>String(x||"").toLocaleLowerCase("de-DE").replace(/\s+/g,"");
+  const find=(rows:Row[],value:unknown,label:string)=>{
+    const matches=rows.filter(r=>r.id===value||[r.name,r.title,r.sail_number].some(x=>x&&compact(x)===compact(value)));
+    if(matches.length!==1)throw new HttpError(400,matches.length?label+" ist mehrdeutig. Bitte eine eindeutige ID wählen.":label+" nicht gefunden oder nicht freigegeben.");
+    return matches[0];
+  };
+  const boat=()=>find(v.boats,a.boat,"Boot");
+  const group=()=>find(v.groups,a.group,"Gruppe");
+  const person=(value:unknown,kind?:string)=>find(v.people.filter(r=>!kind||r.kind===kind),value,"Person");
+  const take=(keys:string[])=>Object.fromEntries(keys.filter(k=>a[k]!==undefined).map(k=>[k,a[k]]));
+  // Datensnapshot nur innerhalb dieses Aufrufs wiederverwenden.
+  const save=(table:string,row:Row)=>write(db,user,{table,row},d);
+  const search=(rows:Row[])=>rows.filter(r=>!a.query||compact([r.name,r.title,r.sail_number,r.location,r.note,r.report].join(" ")).includes(compact(a.query)));
+  switch(name){
+    case 'club_overview':return {role:user.role,boat_types:v.boat_types,groups:v.groups,boats:v.boats.length,open_repairs:v.workshop.filter(r=>!r.done).length,shopping_needed:v.shopping_items.filter(i=>i.status==='needed').length,next_events:v.events.filter(e=>new Date(e.ends_at).getTime()>Date.now()).slice(0,20)};
+    case 'search_boats':return v.boats.map(b=>({...b,type_name:v.boat_types.find(t=>t.id===b.type_id)?.name,open_repairs:v.workshop.filter(w=>w.boat_id===b.id&&!w.done).length})).filter(b=>!a.query||compact(JSON.stringify(b)).includes(compact(a.query)));
+    case 'list_people':return search(v.people);
+    case 'list_events':return v.events.filter(e=>(!a.from||berlinToday(new Date(e.starts_at))>=a.from)&&(!a.to||berlinToday(new Date(e.starts_at))<=a.to)&&(!a.kind||e.kind===a.kind)&&(!a.group||e.group_id===group().id)).sort((a,b)=>a.starts_at.localeCompare(b.starts_at));
+    case 'list_repair_orders':return v.workshop.filter(w=>(a.done===undefined||w.done===a.done)&&(!a.boat||w.boat_id===boat().id));
+    case 'list_shopping_items':return search(v.shopping_items.filter(i=>(!a.status||i.status===a.status)&&(!a.boat||i.boat_id===boat().id)));
+    case 'add_shopping_item':return save('shopping_items',{boat_id:a.boat?boat().id:null,title:a.title,quantity:a.quantity||'1',note:a.note||'',supplier:a.supplier||'',status:'needed'});
+    case 'update_shopping_item':return save('shopping_items',{id:find(v.shopping_items,a.id,'Einkaufsposition').id,...take(['title','quantity','note','supplier']),...(a.boat!==undefined?{boat_id:a.boat?boat().id:null}:{})});
+    case 'set_shopping_status':return save('shopping_items',{id:find(v.shopping_items,a.id,'Einkaufsposition').id,status:a.status});
+    case 'withdraw_shopping_request':return remove(db,user,{table:'shopping_items',id:find(v.shopping_items,a.id,'Einkaufsposition').id},d);
+    case 'list_regattas':return search(v.regattas);
+    case 'my_profile':return {role:user.role,email:user.email,person:v.people.find(r=>r.id===user.profile?.person_id)||null};
+    case 'training_registrations':return {children:v.people.filter(r=>r.kind==='child'),registrations:v.training_registrations.filter(r=>!a.event||r.event_id===find(v.events,a.event,"Training").id)};
+    case 'create_repair_order':{
+      const b=boat(),existing=v.workshop.find(w=>w.boat_id===b.id&&!w.done&&w.title===a.title&&String(w.note||'')===String(a.note||''));
+      if(existing)return {id:existing.id,already_exists:true};
+      return save('workshop',{boat_id:b.id,title:a.title,note:a.note||'',done:false});
+    }
+    case 'update_repair_order':return save('workshop',{id:find(v.workshop,a.id,"Reparaturauftrag").id,...take(['title','note','done'])});
+    case 'check_boat_part':return save('parts',{id:find(v.parts.filter(r=>r.boat_id===boat().id),a.part,"Teil").id,condition:a.condition,note:a.note||''});
+    case 'create_boat':return save('boats',{name:a.name,type_id:find(v.boat_types,a.type,"Bootstyp").id,sail_number:a.sail_number||'',location:a.location||'',season:Number(berlinToday().slice(0,4))});
+    case 'update_boat':return save('boats',{id:boat().id,...take(['name','sail_number','location'])});
+    case 'create_boat_type':return save('boat_types',{name:a.name,...take(['parts'])});
+    case 'save_person':{
+      const prev=a.id?person(a.id):undefined;
+      const related=prev?d.guardians.filter(g=>g.child_id===prev.id||g.guardian_id===prev.id).map(g=>prev.kind==='child'?g.guardian_id:g.child_id):[];
+      return savePerson(db,user,{payload:{...prev,...take(['id','first_name','last_name','kind','email','phone']),group_id:a.group?group().id:prev?.group_id||null},related_ids:a.related_ids||related,group_ids:a.trainer_group_ids||(prev?d.trainer_groups.filter(t=>t.trainer_id===prev.id).map(t=>t.group_id):[])},d);
+    }
+    case 'assign_boat':return save('assignments',{boat_id:boat().id,child_id:person(a.child,'child').id,starts_on:a.starts_on,ends_on:a.ends_on});
+    case 'save_event':return save('events',{...take(['id','title','starts_at','ends_at','location','kind']),group_id:group().id,trainer_id:person(a.trainer,'trainer').id});
+    case 'register_child_for_training':case 'cancel_training_registration':return registerTraining(db,user,{event_id:find(v.events,a.event,"Training").id,child_id:person(a.child,'child').id,status:name.startsWith('cancel')?'cancelled':'registered'},d);
+    case 'save_regatta_report':return save('regattas',{...take(['id','title','sailed_on','location','report','result']),group_id:group().id});
+    case 'list_accounts':return adminAction(db,requireRole(user),{action:'accounts'},'');
+    case 'set_account_role':return adminAction(db,requireRole(user),{action:'update',...take(['id','role','active'])},'');
+    case 'invite_member':return adminAction(db,requireRole(user),{action:'invite',person_id:person(a.person).id,role:a.role},origin);
+    case 'delete_record':return remove(db,user,{table:a.table,id:a.id},d);
+    default:throw new HttpError(404,'Unbekanntes Werkzeug.');
+  }
 }

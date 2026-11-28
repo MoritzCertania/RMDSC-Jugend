@@ -20,6 +20,7 @@ export interface Env {
   RESEND_API_KEY?: string;
   MAIL_FROM?: string;
   APP_ORIGIN?: string;
+  CHATGPT_PLUGIN_URL?: string;
   INITIAL_ADMIN_EMAIL?: string;
   INITIAL_ADMIN_SECRET?: string;
 }

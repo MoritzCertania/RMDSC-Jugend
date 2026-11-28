@@ -124,6 +124,9 @@ export class Policy {
     return {
       regattas: (d.regattas || []).filter(r => this.canGroup(r.group_id)),
       media: (d.media || []).filter(m => this.canMedia(m)),
+      shopping_items:(d.shopping_items||[]).filter(i=>this.manager||i.created_by===this.ctx.uid||(i.boat_id&&this.canBoat(i.boat_id))),
+      boat_types:d.boat_types||[],
+      training_registrations:(d.training_registrations||[]).filter(r=>this.canChild(r.child_id)&&d.events.some(e=>e.id===r.event_id&&this.canGroup(e.group_id))),
       groups: d.groups,
       people: d.people.filter((p) => this.canPerson(p.id)),
       guardians: d.guardians.filter((r) => this.canChild(r.child_id)),

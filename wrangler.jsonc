@@ -20,7 +20,7 @@
     // Unbekannte Pfade liefern index.html (Routing in der App).
     "not_found_handling": "single-page-application",
     // Nur /api/* laeuft durch den Worker, alles andere kommt direkt als Datei.
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": ["/api/*", "/oauth/*", "/.well-known/*", "/mcp"]
   },
   "d1_databases": [
     {

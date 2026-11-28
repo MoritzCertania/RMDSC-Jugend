@@ -1,8 +1,8 @@
 # RMDSC Jugend
 
-Mobilfreundliche Vereins-App für Jugendsegeln: Opti-Flotte mit Segelnummern,
+Mobilfreundliche Vereins-App für Jugendsegeln: Bootsflotte für Optis, ILCAs und weitere Bootstypen mit Segelnummern,
 Bootsbilder, geschützte Kinderfotos, Familienkontakte, Werkstatt, Gruppenkalender
-und Regatta-Logbuch mit privaten Fotoalben. Maritime Gestaltung mit Animationen
+und Regatta-Logbuch mit privaten Fotoalben. Mitgliederprofile mit Vor-/Nachnamen, Trainingsanmeldungen und eine bootsbezogene oder allgemeine Einkaufsverwaltung ergänzen die App. Maritime Gestaltung mit Animationen
 und Foto-Upload per Drag-and-drop, Dateiauswahl und Kamera.
 
 ## Frischer Start
@@ -51,3 +51,5 @@ Cloudflare-Deploy veröffentlicht. Eine Migration alter Daten ist nicht vorgeseh
 Vor Nutzung mit Vereinsdaten die Datenschutzangaben ergänzen. Fotos sind nur mit
 Anmeldung und passenden Familien-/Gruppenrechten abrufbar. Neue Releases ändern
 keine gespeicherten Vereinsdaten; Schemaänderungen erfolgen über Migrationen.
+
+ChatGPT-Verbindung, Werkzeuge und Berechtigungen: [docs/CHATGPT.md](docs/CHATGPT.md).

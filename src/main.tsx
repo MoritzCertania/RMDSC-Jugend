@@ -24,6 +24,9 @@ import {
   Mail,
   Phone,
   MapPin,
+  MessageSquare,
+  UserRound,
+  ShoppingCart,
 } from "lucide-react";
 import {
   api,
@@ -37,10 +40,13 @@ import {
   type Row,
 } from "./lib";
 import "./style.css";
+import {ShoppingList} from "./shopping";
+import {MyProfile,TrainingSignup,ChatConnections} from "./member-tools";
 import {Cover, MediaPanel, Regattas} from "./maritime";
 import { berlinDate, berlinISO } from "./time";
 import { boatLabel, matchesBoat, normalizeSailNumber } from "./boats";
 const tables = [
+  "boat_types", "training_registrations", "shopping_items",
   "regattas", "media",
   "groups",
   "people",
@@ -60,7 +66,10 @@ const empty = () =>
   Object.fromEntries(tables.map((t) => [t, []])) as unknown as Data;
 const names: Record<string, string> = {
   home: "Übersicht",
-  boats: "Opti-Flotte",
+  boats: "Bootsflotte",
+  profile:"Mein Profil",
+  chat:"ChatGPT",
+  shopping:"Einkauf & Material",
   workshop: "Werkstatt",
   people: "Menschen & Gruppen",
   calendar: "Kalender",
@@ -71,6 +80,9 @@ const names: Record<string, string> = {
 const icons: Record<string, typeof Anchor> = {
   home: LayoutDashboard,
   boats: Sailboat,
+  profile:UserRound,
+  chat:MessageSquare,
+  shopping:ShoppingCart,
   workshop: Wrench,
   people: Users,
   calendar: CalendarDays,
@@ -78,6 +90,7 @@ const icons: Record<string, typeof Anchor> = {
   settings: Settings,
 };
 const kinds: Record<string, string> = {
+  member:"Mitglieder",
   child: "Kinder",
   guardian: "Eltern",
   trainer: "Trainer",
@@ -312,6 +325,7 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
+  const [fleetType,setFleetType]=useState("all");
   const [groupFilter, setGroupFilter] = useState("all");
   const [typeFilter, setTypeFilter] = useState("all");
   const [month, setMonth] = useState(
@@ -323,6 +337,7 @@ function App() {
   const manager = profile?.role === "admin" || profile?.role === "youth";
   const isAdmin = profile?.role === "admin";
   const trainer = profile?.role === "trainer";
+  useEffect(()=>{if(page==="settings"&&isAdmin)admin({action:"accounts"}).then(r=>setAccounts(r.accounts)).catch(e=>setToast("Fehler: "+e.message))},[page,isAdmin]);
   async function load() {
     setData(await api<Data>("/api/data"));
   }
@@ -372,7 +387,7 @@ function App() {
     try {
       await action();
       await load();
-      if (profile?.role === "admin" && modal?.type === "account") setAccounts((await admin({action:"accounts"})).accounts);
+      if (profile?.role === "admin" && (modal?.type === "account" || modal?.type === "invite")) setAccounts((await admin({action:"accounts"})).accounts);
       if (close) setModal(null);
       setToast("Gespeichert.");
     } catch (e) {
@@ -421,7 +436,8 @@ function App() {
   const boatList = data.boats
     .filter(
       (b) =>
-        matchesBoat(b, query) &&
+        matchesBoat({...b,type_name:data.boat_types.find(t=>t.id===b.type_id)?.name}, query) &&
+        (fleetType==="all"||b.type_id===fleetType) &&
         (filter === "all" ||
           (filter === "workshop"
             ? jobs(b.id).length > 0
@@ -449,9 +465,12 @@ function App() {
     "home",
     "boats",
     "workshop",
+    "shopping",
     "calendar",
     "regattas",
     "people",
+    "profile",
+    "chat",
     ...(isAdmin ? ["settings"] : []),
   ];
   return (
@@ -577,7 +596,7 @@ function App() {
                     Gemeinsam raus auf den Ammersee.
                   </p>
                   <Button onClick={() => nav("boats")}>
-                    Zur Opti-Flotte <ArrowRight size={18} />
+                    Zur Bootsflotte <ArrowRight size={18} />
                   </Button>
                 </div>
                 <div className="hero-art" aria-hidden="true">
@@ -592,7 +611,7 @@ function App() {
               </section>
               <div className="stats">
                 <Stat
-                  label="Optis im Überblick"
+                  label="Boote im Überblick"
                   value={data.boats.length}
                   icon={<Sailboat />}
                   note={
@@ -632,7 +651,7 @@ function App() {
                   <div className="panel-heading">
                     <div>
                       <h2>Flotte auf einen Blick</h2>
-                      <p>Jeder Opti. Jeder Handgriff.</p>
+                      <p>Jedes Boot. Unsere Crew.</p>
                     </div>
                     <button className="text-btn" onClick={() => nav("boats")}>
                       Alle ansehen <ArrowRight size={15} />
@@ -663,7 +682,7 @@ function App() {
                       ))}
                   </div>
                   {data.boats.length === 0 && (
-                    <Empty text="Deiner Familie ist aktuell kein Opti zugeordnet." />
+                    <Empty text="Deiner Familie ist aktuell kein Boot zugeordnet." />
                   )}
                   <div className="legend">
                     <span>
@@ -714,23 +733,24 @@ function App() {
           {page === "boats" && (
             <>
               <Heading
-                title="Unsere Opti-Flotte"
-                text="13 Vereins-Optis. Ein gemeinsamer Überblick."
+                title="Unsere Vereinsflotte"
+                text="Optis, ILCAs und weitere Bootstypen. Eine gemeinsame Flotte."
+                actions={manager?<div className="actions"><Button secondary onClick={()=>setModal({type:"boattype"})}>Bootstyp anlegen</Button><Button onClick={()=>setModal({type:"newboat"})}><Plus size={16}/>Boot anlegen</Button></div>:null}
 
               />
               <div className="toolbar">
                 <div className="search">
                   <Search size={18} />
                   <input
-                    aria-label="Optis suchen"
-                    placeholder="Opti, Segelnummer oder Lagerplatz …"
+                    aria-label="Boote suchen"
+                    placeholder="Boot, Bootstyp, Segelnummer oder Lagerplatz …"
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                   />
                 </div>
                 <div className="tabs">
                   {[
-                    ["all", "Alle Optis"],
+                    ["all", "Alle Boote"],
                     ["workshop", "Offene Arbeiten"],
                   ].map(([v, l]) => (
                     <button
@@ -743,6 +763,7 @@ function App() {
                   ))}
                 </div>
               </div>
+              <label className="fleet-type-filter">Bootstyp<select aria-label="Bootstyp filtern" value={fleetType} onChange={e=>setFleetType(e.target.value)}><option value="all">Alle Bootstypen</option>{data.boat_types.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></label>
               <div className="boat-grid">
                 {boatList.map((b) => (
                   <button
@@ -765,6 +786,7 @@ function App() {
                       </span>
                     </div>
                     <Cover media={data.media.filter(m=>m.boat_id===b.id)} label={b.name}/>
+                    <span className="badge boat-type-badge">{data.boat_types.find(t=>t.id===b.type_id)?.name||"Boot"}</span>
                     <h2>{b.name}</h2>
                     <div className="sail-number">{b.sail_number || "Segelnummer noch offen"}</div>
                     <p>
@@ -780,10 +802,13 @@ function App() {
                 ))}
               </div>
               {!boatList.length && (
-                <Empty text="Keine passenden Optis gefunden." />
+                <Empty text="Keine passenden Boote gefunden." />
               )}
             </>
           )}
+          {page === "shopping" && <ShoppingList items={data.shopping_items} boats={data.boats} profile={profile} refresh={load} openBoat={b=>setModal({type:"boat",row:b})}/>}
+          {page === "profile" && <MyProfile person={data.people.find(p=>p.id===profile.person_id)} refresh={load}/>}
+          {page === "chat" && <ChatConnections/>}
           {page === "regattas" && <Regattas regattas={data.regattas} media={data.media} groups={data.groups} manager={manager} refresh={load}/>}
           {page === "workshop" && (
             <>
@@ -888,7 +913,7 @@ function App() {
             <>
               <Heading
                 title="Menschen & Gruppen"
-                text="Kinder, Eltern und Trainer. Sicher miteinander verbunden."
+                text="Mitglieder, Kinder, Eltern und Trainer. Sicher miteinander verbunden."
                 actions={
                   manager ? (
                     <Button onClick={() => setModal({ type: "person" })}>
@@ -1183,6 +1208,7 @@ function App() {
                   diesem Gerät, Abmelden beendet sie sofort. Es gibt keine
                   Analyse- oder Werbetracker.
                 </p>
+                <h2>Freiwillige ChatGPT-Verbindung</h2><p>Du kannst dein persönliches Konto ausdrücklich mit ChatGPT verbinden. OpenAI verarbeitet dann die im Chat angefragten Daten im Rahmen deiner Kontorechte. Die Freigabe kannst du unter ChatGPT jederzeit widerrufen; ein Passwortwechsel beendet bestehende Chat-Zugänge. Trainingsanmeldungen und Einkaufsbedarf werden für die Vereinsorganisation gespeichert.</p>
                 <h2>Auskunft, Berichtigung und Löschung</h2>
                 <p>
                   Wende dich für Auskunft, Datenexport, Berichtigung oder
@@ -1210,9 +1236,10 @@ function App() {
                 title="Vereinsverwaltung"
                 text="Konten, Rollen und Datenschutz zentral pflegen."
               />
+              <section className="panel admin-roster"><h2>Wer hat Adminrechte?</h2><p className="subtle">Aktive Admins können Konten, Rollen und Einstellungen verwalten. Das eigene Konto bleibt geschützt.</p><div className="admin-chips">{accounts.filter(a=>a.role==='admin'&&a.active).map(a=><span className="badge" key={a.id}><ShieldCheck size={15}/>{a.people?.name||a.email}{a.id===profile.id?' · Du':''}</span>)}</div></section>
               <section className="panel">
                 <div className="panel-heading">
-                  <h2>Nutzerkonten</h2>
+                  <h2>Mitgliederkonten & Rollen</h2>
                   <div className="actions">
                     <Button
                       secondary
@@ -1311,7 +1338,7 @@ function App() {
                 {p === "people"
                   ? "Kontakte"
                   : p === "boats"
-                    ? "Optis"
+                    ? "Boote"
                     : names[p]}
               </span>
             </button>
@@ -1535,12 +1562,14 @@ function Editor({
     t === "settings";
   const titles: Record<string, string> = {
     boat: boatLabel(r),
+    newboat:"Boot anlegen",
+    boattype:"Bootstyp anlegen",
     part: r?.name || "Teil prüfen",
     person: r?.name || "Person anlegen",
     group: r?.name || "Gruppe anlegen",
     event: r?.title || "Termin anlegen",
     job: r?.title || "Werkstattarbeit anlegen",
-    assignment: "Kind einem Opti zuordnen",
+    assignment: "Kind einem Boot zuordnen",
     invite: "Persönliches Konto einladen",
     account: "Nutzerkonto verwalten",
     settings: "Datenschutz einstellen",
@@ -1575,6 +1604,8 @@ function Editor({
         await write("boats", payload);
 
       }
+      if(t==="newboat") await write("boats",{name:value(f,"name"),number:Number(value(f,"number")),type_id:value(f,"type_id"),sail_number:value(f,"sail_number"),location:value(f,"location"),season:Number(new Date().getFullYear())});
+      if(t==="boattype") await write("boat_types",{name:value(f,"name"),parts:value(f,"parts").split("\n").map(s=>s.trim()).filter(Boolean)});
       if (t === "part")
         await write("parts", {
           id: r!.id,
@@ -1586,7 +1617,8 @@ function Editor({
           payload: {
             id: r?.id || "",
             kind,
-            name: value(f, "name"),
+            first_name: value(f,"first_name"),
+            last_name: value(f,"last_name"),
             email: value(f, "email"),
             phone: value(f, "phone"),
             group_id: value(f, "group_id"),
@@ -1667,10 +1699,11 @@ function Editor({
       {(t === "part" || t === "job") && r?.boat_id && (
         <p className="subtle">{boatLabel(data.boats.find(b => b.id === r.boat_id))}</p>
       )}
+      {t === "event" && r?.id && <TrainingSignup event={r} people={data.people} groups={data.groups} registrations={data.training_registrations} profile={profile} guardians={data.guardians} refresh={()=>run(async()=>{},false)}/>}
       {t === "boat" && r ? (
         <>
           <div className="detail-summary">
-            <span className="badge">Opti {r.number}</span>
+            <span className="badge">{data.boat_types.find(t=>t.id===r.type_id)?.name||"Boot"} · #{r.number}</span>
             <span>
               <MapPin size={15} />
               {r.location || "Lagerplatz offen"}
@@ -1682,6 +1715,7 @@ function Editor({
               ["check", "Boot & Fotos"],
               ["parts", "Teile & Schäden"],
               ["assign", "Zuordnung"],
+              ["shopping", "Einkauf"],
             ].map(([v, l]) => (
               <button
                 key={v}
@@ -1697,7 +1731,7 @@ function Editor({
             <form onSubmit={submit}>
               <fieldset disabled={!manager || busy}>
                 <div className="form-grid">
-                  <Field label="Interne Opti-Nummer">
+                  <Field label="Interne Bootsnummer">
                     <input
                       name="number"
                       required
@@ -1757,6 +1791,7 @@ function Editor({
             <MediaPanel target={{boat_id:r.id}} media={data.media.filter(m=>m.boat_id===r.id)} manager={manager} refresh={()=>run(async()=>{},false)} title="Bootsbilder"/>
             </>
           )}
+          {tab === "shopping" && <ShoppingList items={data.shopping_items} boats={data.boats} profile={profile} refresh={()=>run(async()=>{},false)} boatId={r.id}/>}
           {tab === "parts" && (
             <>
               <p className="subtle">
@@ -1766,6 +1801,11 @@ function Editor({
               <div className="parts-list">
                 {data.parts
                   .filter((p) => p.boat_id === r.id)
+                  .sort((a,b)=>{
+                    const template=data.boat_types.find(t=>t.id===r.type_id)?.parts||[];
+                    const rank=(name:string)=>{const i=template.indexOf(name);return i<0?999:i};
+                    return rank(a.name)-rank(b.name);
+                  })
                   .map((p) => (
                     <button
                       key={p.id}
@@ -1842,7 +1882,6 @@ function Editor({
       ) : (
         <form onSubmit={submit}>
           <fieldset disabled={!editable || busy}>
-            {t === "person" && r?.kind === "child" && <MediaPanel target={{person_id:r.id}} media={data.media.filter(m=>m.person_id===r.id)} manager={manager} refresh={()=>run(async()=>{},false)} title="Kinderfoto"/>}
       {t === "part" && r && (
               <>
                 <div className="condition-options">
@@ -1873,6 +1912,8 @@ function Editor({
                 </Field>
               </>
             )}
+            {t === "newboat" && <><div className="form-grid"><Field label="Bootsname"><input name="name" required maxLength={80} placeholder="Zum Beispiel ILCA 1"/></Field><Field label="Interne Bootsnummer"><input name="number" type="number" min="1" required defaultValue={Math.max(0,...data.boats.map(b=>b.number))+1}/></Field></div><Field label="Bootstyp"><select name="type_id" required defaultValue="opti">{data.boat_types.map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></Field><Field label="Segelnummer (optional)"><input name="sail_number" maxLength={16} pattern="([Gg][Ee][Rr][ ]*)?[0-9]{5,6}" placeholder="GER 123456"/></Field><Field label="Lagerplatz"><input name="location"/></Field><p className="subtle">Die passende Teileliste wird aus dem Bootstyp übernommen. Fotos ergänzt du anschließend im Boot.</p></>}
+            {t === "boattype" && <><Field label="Bezeichnung des Bootstyps"><input name="name" required maxLength={80} placeholder="Zum Beispiel 420er"/></Field><Field label="Teileliste (eine Bezeichnung pro Zeile)"><textarea name="parts" rows={7} required defaultValue={['Rumpf','Segel','Mast','Baum','Schwert','Ruder','Leinen'].join('\n')}/></Field><p className="subtle">Neue Boote dieses Typs erhalten diese Teileliste.</p></>}
             {t === "person" && (
               <>
                 <Field label="Personentyp">
@@ -1888,14 +1929,7 @@ function Editor({
                     ))}
                   </select>
                 </Field>
-                <Field label="Name">
-                  <input
-                    name="name"
-                    required
-                    maxLength={120}
-                    defaultValue={r?.name}
-                  />
-                </Field>
+                <div className="form-grid"><Field label="Vorname"><input name="first_name" required maxLength={60} defaultValue={r?.first_name}/></Field><Field label="Nachname"><input name="last_name" required maxLength={60} defaultValue={r?.last_name}/></Field></div>
                 <div className="form-grid">
                   <Field label="E-Mail-Adresse">
                     <input name="email" type="email" defaultValue={r?.email} />
@@ -1914,7 +1948,7 @@ function Editor({
                     ))}
                   </select>
                 </Field>
-                {kind !== "trainer" ? (
+                {kind === "member" ? <p className="subtle">Vereinsmitglied ohne Eltern- oder Trainerzuordnung. Kontorollen werden separat verwaltet.</p> : kind !== "trainer" ? (
                   <>
                     <h3>
                       {kind === "child"
@@ -2000,14 +2034,14 @@ function Editor({
             )}
             {t === "assignment" && (
               <>
-                <Field label="Opti">
+                <Field label="Boot">
                   <select
                     name="boat_id"
                     required
                     defaultValue={r?.boat_id || ""}
                   >
                     <option value="" disabled>
-                      Opti wählen
+                      Boot wählen
                     </option>
                     {data.boats.map((b) => (
                       <option key={b.id} value={b.id}>
@@ -2055,21 +2089,21 @@ function Editor({
                   </Field>
                 </div>
                 <p className="subtle">
-                  Gleichzeitige Zuordnungen von Kind oder Opti werden
+                  Gleichzeitige Zuordnungen von Kind oder Boot werden
                   verhindert.
                 </p>
               </>
             )}
             {t === "job" && (
               <>
-                <Field label="Opti">
+                <Field label="Boot">
                   <select
                     name="boat_id"
                     required
                     defaultValue={r?.boat_id || ""}
                   >
                     <option value="" disabled>
-                      Opti wählen
+                      Boot wählen
                     </option>
                     {data.boats.map((b) => (
                       <option key={b.id} value={b.id}>
@@ -2332,7 +2366,7 @@ function Editor({
                     ? "Einladungslink erzeugen"
                     : "Speichern"}
               </Button>
-              {r?.id && t !== "part" && t !== "settings" && t !== "invite" && (
+              {r?.id && t !== "part" && t !== "settings" && t !== "invite" && !(t === "person" && r.id === profile.person_id) && (
                 <button
                   type="button"
                   className="danger text-btn"
@@ -2384,13 +2418,14 @@ function Editor({
                     })
                   }
                 >
-                  <Sailboat size={16} /> Opti zuordnen
+                  <Sailboat size={16} /> Boot zuordnen
                 </Button>
               )}
             </div>
           )}
         </form>
       )}
+      {t === "person" && r?.kind === "child" && <MediaPanel target={{person_id:r.id}} media={data.media.filter(m=>m.person_id===r.id)} manager={manager} refresh={()=>run(async()=>{},false)} title="Kinderfoto"/>}
       {t === "part" && r && (
         <Photos
           boatId={r.boat_id}
@@ -2567,7 +2602,7 @@ function PrivatePhoto({
     <div className="private-photo">
       {url ? (
         <a href={url} target="_blank" rel="noreferrer">
-          <img src={url} alt="Dokumentation eines Opti-Teils" />
+          <img src={url} alt="Dokumentation eines Bootsteils" />
         </a>
       ) : (
         <span>

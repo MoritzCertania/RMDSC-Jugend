@@ -88,7 +88,7 @@ test("Cloudflare-Worker: Anmeldung, Rollen, Familien, Optis, Termine und Fotos",
     return activate(r.data.link, email);
   };
   const pa = await invite(parentA, "parent", "eltern-a@example.invalid");
-  const pb = await invite(parentB, "parent", "eltern-b@example.invalid");
+  let pb = await invite(parentB, "parent", "eltern-b@example.invalid");
   const ta = await invite(trainerA, "trainer", "trainer-a@example.invalid");
   await invite(trainerB, "trainer", "trainer-b@example.invalid");
   const youth = await invite(leitung, "youth", "leitung@example.invalid");
@@ -101,10 +101,13 @@ test("Cloudflare-Worker: Anmeldung, Rollen, Familien, Optis, Termine und Fotos",
   const eventA = (await ok(write(admin, "events", { title: "TEST Training A", starts_at: start, ends_at: end, kind: "training", group_id: a, trainer_id: trainerA }))).data.id;
   const eventB = (await ok(write(admin, "events", { title: "TEST Training B", starts_at: start, ends_at: end, kind: "training", group_id: b, trainer_id: trainerB }))).data.id;
 
-  await t.test("13 Optis, neun Teile je Boot, keine Personen oder Termine im Seed", () => {
+  await t.test("13 Optis, neun Teile je Boot, nur eigenes Admin-Mitglied und keine Termine im Seed", () => {
     assert.equal(seed.boats.length, 13);
     assert.equal(seed.parts.length, 117);
-    assert.equal(seed.people.length, 0);
+    assert.equal(seed.people.length, 1);
+    assert.equal(seed.people[0].kind,"member");
+    assert.equal(seed.people[0].email,"admin@example.invalid");
+    assert.equal(seed.boat_types.length,2);
     assert.equal(seed.events.length, 0);
     assert.equal("winter_teams" in seed, false);
     assert.ok(seed.boats.every(b => !("winter_steps" in b)));
@@ -308,8 +311,79 @@ test("Cloudflare-Worker: Anmeldung, Rollen, Familien, Optis, Termine und Fotos",
     assert.equal((await call("/api/auth/password", { cookie: v.cookie, body: { password: "nurkleinbuchstaben" } })).status, 400);
     await ok(call("/api/auth/password", { cookie: v.cookie, body: { password: "Neues-Passwort-2026" } }));
     assert.equal((await call("/api/data", { cookie: pb })).status, 401, "andere Sitzungen abgemeldet");
-    await ok(call("/api/auth/login", { body: { email: "eltern-b@example.invalid", password: "Neues-Passwort-2026" } }));
+    pb=(await ok(call("/api/auth/login", { body: { email: "eltern-b@example.invalid", password: "Neues-Passwort-2026" } }))).cookie;
     assert.equal((await call("/api/admin", { cookie: admin, body: { action: "invite", person_id: parentB, role: "parent" } })).status, 409);
+  });
+
+  await t.test("Bootstypen: ILCA und weitere Boote mit passender Teileliste",async()=>{
+    const ilca=(await ok(write(admin,"boats",{name:"TEST ILCA 1",type_id:"ilca",sail_number:"GER 123456",location:"TEST Regal"}))).data.id;
+    let d=await data(admin);const b=d.boats.find(x=>x.id===ilca);
+    assert.equal(b.type_id,"ilca");assert.equal(b.number,14);
+    const names=d.parts.filter(x=>x.boat_id===ilca).map(x=>x.name);
+    assert.ok(names.includes("Mastunterteil"));assert.ok(!names.includes("Spriet"));
+    assert.equal((await write(pa,"boats",{name:"FORBIDDEN",type_id:"ilca"})).status,403);
+    assert.equal((await write(admin,"boats",{id:ilca,type_id:"opti"})).status,400);
+    const type=(await ok(write(youth,"boat_types",{name:"TEST 420er",parts:["Rumpf","Fock","Großsegel"]}))).data.id;
+    const dinghy=(await ok(write(youth,"boats",{name:"TEST Zweihand",type_id:type}))).data.id;
+    d=await data(admin);assert.equal(d.parts.filter(x=>x.boat_id===dinghy).length,3);
+    assert.equal((await write(admin,"boats",{name:"TEST invalid",type_id:"nonexistent"})).status,400);
+    assert.equal((await write(pa,"boat_types",{name:"FORBIDDEN"})).status,403);
+  });
+  await t.test("Mitglieder: Vor-/Nachname, persönlicher Admin und Rollenverwaltung",async()=>{
+    const member=(await ok(call("/api/person",{cookie:admin,body:{payload:{first_name:"TEST",last_name:"Vereinsmitglied",kind:"member",email:"member@example.invalid"}}}))).data.id;
+    let d=await data(admin);const m=d.people.find(p=>p.id===member);
+    assert.equal(m.name,"TEST Vereinsmitglied");assert.equal(m.kind,"member");assert.equal(m.first_name,"TEST");assert.equal(m.last_name,"Vereinsmitglied");
+    const own=(await ok(call('/api/profile',{cookie:admin}))).data.person;
+    assert.ok(own.id);assert.equal(own.kind,'member');
+    assert.equal((await call('/api/delete',{cookie:admin,body:{table:'people',id:own.id}})).status,400);
+    await ok(call('/api/profile',{cookie:admin,body:{first_name:'TEST',last_name:'Persönlicher Admin',phone:'0000 TEST'}}));
+    const session=(await ok(call('/api/session',{cookie:admin}))).data;assert.equal(session.profile.person_id,own.id);
+    assert.equal((await ok(call('/api/profile',{cookie:admin}))).data.person.name,'TEST Persönlicher Admin');
+    assert.equal((await call('/api/profile',{cookie:pa,body:{id:own.id,first_name:'TEST',last_name:'Eltern A',phone:'0000 TEST'}})).status,200);
+    assert.equal((await ok(call('/api/profile',{cookie:admin}))).data.person.name,'TEST Persönlicher Admin','Eltern können nur ihr eigenes Profil ändern');
+    assert.equal((await call('/api/person',{cookie:admin,body:{payload:{kind:'member',first_name:'TEST',last_name:''}}})).status,400);
+    const invitation=(await ok(call('/api/admin',{cookie:admin,body:{action:'invite',person_id:member,role:'admin'}}))).data;
+    const other=await activate(invitation.link,'member@example.invalid');
+    const accounts=(await ok(call('/api/admin',{cookie:admin,body:{action:'accounts'}}))).data.accounts;
+    const target=accounts.find(a=>a.person_id===member);assert.equal(target.role,'admin');
+    assert.equal((await call('/api/admin',{cookie:other,body:{action:'update',id:target.id,role:'youth',active:true}})).status,400);
+    await ok(call('/api/admin',{cookie:admin,body:{action:'update',id:target.id,role:'youth',active:true}}));
+    assert.equal((await call('/api/admin',{cookie:other,body:{action:'accounts'}})).status,403);
+  });
+  await t.test("Trainingsanmeldungen: eigene Kinder, Gruppen, Wiederholung und Abmeldung",async()=>{
+    const register=(cookie,child_id,event_id,status='registered')=>call('/api/training-registration',{cookie,body:{child_id,event_id,status}});
+    await ok(register(pa,kidA,eventA));await ok(register(pa,kidA,eventA));
+    let d=await data(pa);assert.equal(d.training_registrations.length,1);assert.equal(d.training_registrations[0].status,'registered');
+    assert.equal((await data(pb)).training_registrations.length,0);
+    assert.equal((await register(pa,kidB,eventB)).status,404);
+    assert.equal((await register(pa,kidA,eventB)).status,404);
+    assert.equal((await register(admin,kidA,eventB)).status,400);
+    await ok(register(pa,kidA,eventA,'cancelled'));
+    assert.equal((await data(pa)).training_registrations[0].status,'cancelled');
+    await ok(register(ta,kidA,eventA));assert.equal((await data(pa)).training_registrations[0].status,'registered');
+    assert.equal((await register(ta,kidB,eventB)).status,404);
+    const past=(await ok(write(admin,'events',{title:'TEST vergangen',starts_at:new Date(Date.now()-7200000).toISOString(),ends_at:new Date(Date.now()-3600000).toISOString(),group_id:a,trainer_id:trainerA,kind:'training'}))).data.id;
+    assert.equal((await register(pa,kidA,past)).status,400);
+    assert.equal((await register(pa,kidA,eventA,'invalid')).status,400);
+  });
+
+  await t.test("Einkauf: allgemein und bootsbezogen, Statusverwaltung und Familiengrenzen",async()=>{
+    const create=(cookie,row)=>write(cookie,'shopping_items',row);
+    const general=(await ok(create(pa,{title:'TEST allgemeiner Bedarf',quantity:'2 Satz',note:'TEST Notiz',created_by:'FORBIDDEN'}))).data.id;
+    const material=(await ok(create(pa,{boat_id:boat1,title:'TEST Ersatzruder',quantity:'1 Stück',supplier:'TEST Lieferant'}))).data.id;
+    let mine=(await data(pa)).shopping_items;assert.equal(mine.length,2);assert.ok(mine.every(i=>i.created_by!=="FORBIDDEN"));
+    assert.equal((await data(pb)).shopping_items.length,0);assert.equal((await data(ta)).shopping_items.filter(i=>i.id===material).length,1);
+    assert.equal((await create(pa,{boat_id:boat2,title:'FORBIDDEN'})).status,403);
+    assert.equal((await create(pa,{title:'FORBIDDEN',status:'ordered'})).status,403);
+    await ok(create(admin,{id:material,status:'ordered'}));
+    let item=(await data(pa)).shopping_items.find(i=>i.id===material);assert.equal(item.status,'ordered');assert.ok(item.ordered_at);assert.equal(item.boat_id,boat1);
+    assert.equal((await create(pa,{id:material,title:'FORBIDDEN'})).status,403);
+    assert.equal((await call('/api/delete',{cookie:pa,body:{table:'shopping_items',id:material}})).status,403);
+    await ok(create(youth,{id:material,status:'delivered'}));item=(await data(pa)).shopping_items.find(i=>i.id===material);assert.equal(item.status,'delivered');assert.ok(item.delivered_at);assert.equal(item.boat_id,boat1);
+    assert.equal((await data(admin)).shopping_items.filter(i=>i.status==='needed').length,1);
+    await ok(create(admin,{id:material,status:'needed'}));item=(await data(pa)).shopping_items.find(i=>i.id===material);assert.equal(item.ordered_at,null);assert.equal(item.delivered_at,null);
+    await ok(call('/api/delete',{cookie:pa,body:{table:'shopping_items',id:general}}));assert.equal((await data(pa)).shopping_items.length,1);
+    assert.equal((await create(admin,{title:'',quantity:'1'})).status,400);
   });
 
   await t.test("Löschen: Termine von Trainern, Personen nur von Manager", async () => {

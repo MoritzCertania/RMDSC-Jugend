@@ -4,6 +4,7 @@ export type BoatIdentity = {
   number?: number;
   sail_number?: string | null;
   location?: string;
+  type_name?: string;
 };
 
 // Keep leading zeroes: sail numbers are identifiers, never numeric values.
@@ -18,12 +19,12 @@ export function normalizeSailNumber(value: unknown): string | null {
 }
 
 export function boatLabel(boat?: BoatIdentity | null): string {
-  if (!boat) return "Opti";
-  return [boat.name || "Opti", boat.sail_number].filter(Boolean).join(" · ");
+  if (!boat) return "Boot";
+  return [boat.name || "Boot", boat.sail_number].filter(Boolean).join(" · ");
 }
 
 export function matchesBoat(boat: BoatIdentity, query: string): boolean {
   const compact = (value: string) => value.toLocaleLowerCase("de-DE").replace(/\s+/g, "");
-  return compact([boat.name, boat.number, boat.sail_number, boat.location].join(" "))
+  return compact([boat.name, boat.number, boat.sail_number, boat.location,boat.type_name].join(" "))
     .includes(compact(query));
 }
