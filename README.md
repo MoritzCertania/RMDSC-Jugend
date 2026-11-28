@@ -7,13 +7,13 @@ und Foto-Upload per Drag-and-drop, Dateiauswahl und Kamera.
 
 ## Frischer Start
 
-Dieser Projektstand ist für ein **neues privates GitHub-Repository** und einen
+Dieser Projektstand ist für ein **neues GitHub-Repository** und einen
 **neuen Cloudflare-Account** vorbereitet. Er enthält keine Vereinsdatensätze,
 Konten, Passwörter oder Fotos aus einer bisherigen Installation. Beim ersten
 Start entstehen vier Gruppen und 13 Platzhalter-Optis; Kalender und Logbuch
 bleiben leer. Es gibt kein Standardkonto und keine öffentliche Registrierung.
 
-- Ziel-Repository: `MoritzCertania/rmdsc-jugend-neu` (Anlage durch Kontoinhaber nötig).
+- Ziel-Repository: `MoritzCertania/RMDSC-Jugend`.
 - Runtime: Cloudflare Worker und private D1-Datenbank inklusive verkleinerter Fotos.
 - Node 24, Wrangler als exakte Abhängigkeit.
 - Persönliche Konten, Passwort-Reset über Resend, Rechte im Worker.

@@ -1,14 +1,16 @@
 # Frisch im neuen Account bereitstellen
 
-## 1. Neues privates GitHub-Repository
+## 1. GitHub-Repository
 
-Ziel: `MoritzCertania/rmdsc-jugend-neu`, privat, zunächst leer (kein README,
-keine Lizenz, keine .gitignore automatisch hinzufügen). Der Code wird als neuer
-Initial-Commit auf `main` hochgeladen. Die bisherigen Repositories bleiben bestehen.
+Ziel: `MoritzCertania/RMDSC-Jugend`, vom Kontoinhaber neu angelegt. Der aktuelle
+Stand startet mit einem frischen Initial-Commit auf `main`; die bisherige
+Git-Historie und frühere Repositories bleiben getrennt erhalten. Das Repository
+ist aktuell öffentlich und enthält nur Quellcode, Anleitungen und synthetische
+Tests, keine Vereinsdatensätze oder Zugangsdaten. Die Sichtbarkeit kann der
+Kontoinhaber in GitHub → Settings → General anpassen.
 
-Die derzeit verbundene GitHub-Integration darf keine Repositories anlegen.
-Der Kontoinhaber legt es deshalb einmalig an und gibt es bei Bedarf für die
-ChatGPT/Codex-GitHub-Integration frei. Niemals Tokens in den Chat kopieren.
+Bei Bedarf das neue Repository für die ChatGPT/Codex- und Cloudflare-GitHub-Apps
+freigeben. Niemals Tokens in den Chat kopieren.
 
 ## 2. Cloudflare im neuen Account
 

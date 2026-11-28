@@ -3,7 +3,7 @@
 Dieser Stand ist für eine neue Bereitstellung vorbereitet. Eine neue Live-Adresse
 oder erfolgreiche Veröffentlichung wird erst nach dem Deployment eingetragen.
 
-- Neues privates GitHub-Repository: `MoritzCertania/rmdsc-jugend-neu`.
+- Neues GitHub-Repository: `MoritzCertania/RMDSC-Jugend`.
 - Worker: `rmdsc-jugend`, statische Assets aus `dist/`.
 - Neue private D1-Datenbank `rmdsc-jugend`, Binding `DB`; Fotos als verkleinerte BLOBs.
 - Anmeldung und serverseitige Rechte: `worker/`.
