@@ -502,8 +502,7 @@ async function handle(request: Request, env: Env, url: URL, context?: ExecutionC
     if (!PHOTO_TYPES[mime]) fail("Bitte JPEG, PNG oder WebP wählen.");
     const bytes = await request.arrayBuffer(), v = new Uint8Array(bytes);
     if (!v.length || v.length > MAX_PHOTO) throw new HttpError(413, "Foto leer oder zu groß.");
-    const valid = mime === "image/jpeg" ? v[0] === 255 && v[1] === 216 && v[2] === 255 : mime === "image/png" ? [137,80,78,71,13,10,26,10].every((b,i)=>v[i]===b) : String.fromCharCode(...v.slice(0,4)) === "RIFF" && String.fromCharCode(...v.slice(8,12)) === "WEBP";
-    if (!valid) fail("Die Datei ist kein gültiges Bild.");
+    if (!validPhoto(v, mime)) fail("Die Datei ist kein gültiges Bild.");
     const id = uuid();
     await db.prepare("INSERT INTO media(id,boat_id,person_id,regatta_id,caption,mime,data) VALUES (?1,?2,?3,?4,?5,?6,?7)").bind(id,boat,person,regatta,String(url.searchParams.get("caption") || "").slice(0,300),mime,bytes).run();
     return json({id});
@@ -527,6 +526,11 @@ async function handle(request: Request, env: Env, url: URL, context?: ExecutionC
 // ---------- Schreiben ----------
 type Conv = (v: unknown) => unknown;
 const str: Conv = (v) => (v == null ? "" : String(v));
+const requiredText = (label: string, max: number): Conv => (v) => {
+  if (typeof v !== "string" || !v.trim() || v.trim().length > max)
+    throw new HttpError(400, label + ": Bitte 1 bis " + max + " sichtbare Zeichen eingeben.");
+  return v.trim();
+};
 const sailNumber: Conv = (v) => {
   const normalized = normalizeSailNumber(v);
   if (normalized === null)
@@ -539,14 +543,23 @@ const int: Conv = (v) => {
   if (!Number.isInteger(n)) throw new HttpError(400, "Bitte eine ganze Zahl eingeben.");
   return n;
 };
-const bool: Conv = (v) => (v ? 1 : 0);
+const bool: Conv = (v) => {
+  if (typeof v !== "boolean") throw new HttpError(400, "Bitte Erledigt als Ja oder Nein auswählen.");
+  return v ? 1 : 0;
+};
 const day: Conv = (v) => {
   if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v))
     throw new HttpError(400, "Bitte ein gültiges Datum eingeben.");
+  const date = new Date(v + "T12:00:00Z");
+  if (isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== v)
+    throw new HttpError(400, "Dieses Datum gibt es nicht. Bitte Tag, Monat und Jahr prüfen.");
   return v;
 };
 const instant: Conv = (v) => {
-  const d = new Date(String(v));
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i.test(v))
+    throw new HttpError(400, "Bitte eine gültige Zeit mit Zeitzone eingeben.");
+  day(v.slice(0, 10));
+  const d = new Date(v);
   if (isNaN(d.getTime())) throw new HttpError(400, "Bitte eine gültige Zeit eingeben.");
   return d.toISOString();
 };
@@ -600,7 +613,7 @@ const SPECS: Record<string, Spec> = {
     },
   },
   groups: {
-    cols: { name: str, parent_id: ref },
+    cols: { name: requiredText("Gruppenname", 80), parent_id: ref },
     insert: true,
     may: manager,
     validate: (p, n) => {
@@ -609,7 +622,7 @@ const SPECS: Record<string, Spec> = {
     },
   },
   boats: {
-    cols: { number: int, name: str, sail_number: sailNumber, location: str, season: int, type_id:ref },
+    cols: { number: int, name: requiredText("Bootsname", 80), sail_number: sailNumber, location: str, season: int, type_id:ref },
     insert: true,
     may: manager,    validate:(p,n,prev)=>{
       if(!p.data.boat_types.some(t=>t.id===(n.type_id||"opti")))fail("Bitte einen vorhandenen Bootstyp wählen.");
@@ -642,7 +655,7 @@ const SPECS: Record<string, Spec> = {
     },
   },
   workshop: {
-    cols: { boat_id: ref, part_id: ref, title: str, note: str, done: bool },
+    cols: { boat_id: ref, part_id: ref, title: requiredText("Werkstattarbeit", 200), note: str, done: bool },
     insert: true,
     may: manager,
     validate: (p, n) => {
@@ -652,7 +665,7 @@ const SPECS: Record<string, Spec> = {
   },
   events: {
     cols: {
-      title: str,
+      title: requiredText("Termintitel", 160),
       starts_at: instant,
       ends_at: instant,
       location: str,
@@ -816,6 +829,8 @@ async function savePerson(db: D1Database, user: User, b: Row, snapshot?: Data) {
   if (!["child", "guardian", "trainer", "member"].includes(kind)) fail("Ungültiger Personentyp.");
   const id = payload.id ? String(payload.id) : uuid();
   const existing = data.people.find((x) => x.id === id);
+  if (payload.id && !existing)
+    throw new HttpError(404, "Diese Person wurde inzwischen gelöscht. Bitte die Liste neu laden.");
   if (existing && existing.kind !== kind) fail("Personentyp kann nicht geändert werden.");
   const ids = (v: unknown) => [...new Set((Array.isArray(v) ? v : []).map(String))];
   const related = ids(b.related_ids);
@@ -978,6 +993,12 @@ async function adminAction(db: D1Database, user: User & { role: Role }, b: Row, 
   fail("Unbekannte Aktion");
 }
 
+// Beide Uploadwege prüfen die Bildkennung; ein Dateiname/MIME-Typ allein reicht nicht.
+function validPhoto(v: Uint8Array, mime: string) {
+  if (mime === "image/jpeg") return v[0] === 255 && v[1] === 216 && v[2] === 255;
+  if (mime === "image/png") return [137,80,78,71,13,10,26,10].every((b,i)=>v[i]===b);
+  return mime === "image/webp" && String.fromCharCode(...v.slice(0,4)) === "RIFF" && String.fromCharCode(...v.slice(8,12)) === "WEBP";
+}
 // ---------- Fotos ----------
 async function uploadPhoto(db: D1Database, user: User, request: Request, url: URL) {
   const data = await loadAll(db);
@@ -990,6 +1011,7 @@ async function uploadPhoto(db: D1Database, user: User, request: Request, url: UR
   if (!bytes.byteLength) fail("Das Foto ist leer.");
   if (bytes.byteLength > MAX_PHOTO)
     throw new HttpError(413, "Das Foto ist zu groß, bitte erneut versuchen.");
+  if (!validPhoto(new Uint8Array(bytes), mime)) fail("Die Datei ist kein gültiges Bild.");
   const boat = url.searchParams.get("boat_id") || "";
   const part = url.searchParams.get("part_id") || null;
   const job = url.searchParams.get("workshop_id") || null;
