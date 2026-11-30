@@ -17,6 +17,33 @@ oder zusätzlich für zulässige Aktionen erfolgen. Zugriffstokens gelten eine S
 rotierende Refresh-Tokens maximal 30 Tage. Nur gehashte Tokens werden gespeichert.
 Sperren und Rollenänderungen werden bei jedem Aufruf erneut berücksichtigt.
 
+## Wenn kein Anmeldeknopf sichtbar ist
+
+Ein gespeichertes Plugin-Paket mit `mcp.json` ist kein Nachweis, dass die
+ChatGPT-Serververbindung eingerichtet oder installiert wurde. Eine sichtbare
+Skill-Anleitung allein reicht nicht; es müssen tatsächliche MCP-Werkzeuge verfügbar
+sein. Im RMDSC-Bereich **ChatGPT** erscheint ein Zugang erst nach OAuth-Freigabe.
+
+1. ChatGPT im Browser öffnen: **Plugins → + → Add custom MCP server**.
+2. Namen **RMDSC Vereinszugang** und die oben genannte `/mcp`-Adresse eintragen.
+3. **OAuth** und gegebenenfalls dynamische Client-Registrierung (**DCR**) wählen.
+   Keine statische Client-ID, kein Client-Secret und kein Passwort ins Formular.
+4. Verbindung erstellen und auf der RMDSC-Seite mit dem vorhandenen Vereinskonto
+   anmelden. **Verbindung erlauben** bestätigen.
+5. Die Verbindung installieren, im neuen Chat mit `@` auswählen und zunächst
+   lesend fragen: „Welche Boote darf ich sehen?“
+
+Wenn die vorhandene Verbindung bereits einen **Connect/Verbinden**-Knopf zeigt,
+diesen benutzen, statt eine weitere anzulegen. Fehlt die Option zum Hinzufügen
+benutzerdefinierter Server vollständig, sind die ChatGPT-Workspace-Freigaben zu
+prüfen. Die Menübezeichnungen können je nach Client abweichen.
+
+Die Web-App kann keine OAuth-Verbindung für ChatGPT stellvertretend starten:
+ChatGPT muss Client, PKCE-Challenge und Rücksprungadresse bereitstellen. Ein
+gewöhnlicher App-Login allein authentifiziert den ChatGPT-Client nicht.
+
+Quelle: https://developers.openai.com/plugins/deploy/connect-chatgpt
+
 ## Beispiele für Chat und Sprache
 
 - „Welche Reparaturen sind noch offen?“

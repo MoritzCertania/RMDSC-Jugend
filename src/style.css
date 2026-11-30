@@ -2060,3 +2060,5 @@ input,select,textarea { min-width:0;max-width:100%; }
 
 .admin-chips .badge{font-size:12px;line-height:1.5}.account .badge{font-size:11px}.shopping-boat-link{display:block;margin-bottom:8px}
 .lightbox-close{color:var(--navy);box-shadow:0 3px 12px #0003}
+
+.chat-setup{margin:24px 0;padding:20px;border:1px solid var(--line);border-radius:16px}.chat-setup h3,.chat-server-address h3{margin-bottom:12px}.chat-setup p,.chat-setup li{line-height:1.65}.chat-setup ol{padding-left:23px;margin:16px 0}.chat-setup li+li{margin-top:12px}.chat-server-address{margin:20px 0}.chat-setup .text-btn{display:inline-flex;align-items:center;gap:7px}
