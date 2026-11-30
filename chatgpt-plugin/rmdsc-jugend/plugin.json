@@ -1,0 +1,28 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "rmdsc-jugend",
+  "version": "1.0.0",
+  "description": "Jugendsegeln im RMDSC per persönlicher ChatGPT-Verbindung verwalten.",
+  "author": {
+    "name": "RMDSC Jugend"
+  },
+  "repository": "https://github.com/MoritzCertania/RMDSC-Jugend",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "RMDSC Jugend",
+        "shortDescription": "Verein per Chat verwalten",
+        "longDescription": "Persönliche Vereinsverwaltung für RMDSC: Boote, Reparaturen, Materialeinkauf, Mitglieder, Termine, Trainingsanmeldungen und Regatta-Berichte per Chat oder Sprache. Eltern- und Trainerrechte werden serverseitig geschützt.",
+        "developerName": "RMDSC Jugend",
+        "category": "Productivity",
+        "capabilities": [],
+        "brandColor": "#127e91",
+        "defaultPrompt": [
+          "Zeige mir offene Reparaturen und was wir noch bestellen müssen.",
+          "Lege für ein Boot einen Reparaturauftrag an.",
+          "Melde mein Kind zu einem passenden Training an."
+        ]
+      }
+    }
+  }
+}

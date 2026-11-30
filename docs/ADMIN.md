@@ -55,3 +55,46 @@ Eine Werkstattlöschung entfernt den Eintrag, seine Fotos bleiben zum Opti gehö
 - Vor Saisonbeginn Bootsdaten und Zuordnungen aktualisieren.
 - Datenschutztexte in der App und auf der öffentlichen Anmeldeseite synchron halten.
 - Bei Datenschutz-Auskunft die betroffenen Datensätze gezielt zusammenstellen (z. B. im Cloudflare-Dashboard unter D1 → rmdsc-jugend → Console); nie eine vollständige Vereinsliste an eine Familie geben.
+
+## Bootstypen, Mitglieder und Trainingsanmeldungen
+
+- **Bootsflotte → Boot anlegen:** Opti, ILCA oder weiteren angelegten Bootstyp wählen.
+  Die passende Teileliste wird automatisch erzeugt. Bootstypen lassen sich mit
+  eigener Teileliste ergänzen; bestehende Material- und Schadendaten bleiben erhalten.
+- **Personen:** Vorname und Nachname getrennt erfassen. Der vollständige Name wird
+  automatisch zusammengesetzt. „Mitglied“ ist ein Personentyp ohne Eltern- oder
+  Trainerzuordnung; die Kontorolle wird separat verwaltet.
+- **Mein Profil:** Das Admin-Konto ist mit einer eigenen Mitgliedsperson verknüpft.
+  Vor-/Nachname und Telefonnummer ergänzen. Bestehende Namen wurden verlustfrei
+  übernommen; bei zusammengesetzten Namen die Aufteilung bitte kontrollieren.
+- **Verwaltung:** Aktive Admins stehen unter „Wer hat Adminrechte?“. Die Kontenliste
+  lädt automatisch. Andere erwachsene Mitglieder als Admin einladen oder deren
+  Rolle/Aktivstatus ändern. Das eigene Konto und der letzte aktive Admin sind geschützt.
+- **Kalender → Training:** Eltern melden ihre eigenen Kinder zur passenden Gruppe
+  an oder wieder ab. Trainer sehen und verwalten die Anmeldungen ihrer Gruppen.
+  Vergangene Trainings sind nur lesbar; Anmeldungen bleiben dokumentiert.
+
+## Einkauf & Material
+
+**Einkauf & Material → Bedarf hinzufügen** oder **Boot → Einkauf**. Material,
+Menge/Einheit, Notiz und optional Lieferant angeben. Allgemeiner Vereinsbedarf
+hat keine Bootszuordnung; beim Einstieg aus einem Boot wird sie fest übernommen.
+
+Standardansicht **Noch zu bestellen**. Admin/Jugendleitung markieren als
+**Bestellt** und später **Geliefert**; Positionen wechseln in die entsprechende
+Ansicht, werden aber nicht automatisch gelöscht. Zuordnung und Statuszeitpunkte
+bleiben erhalten. Über **Wieder offen** kann ein irrtümlicher Status korrigiert
+werden. Bearbeiten und endgültiges Löschen sind ebenfalls möglich.
+
+Eltern/Trainer können eigenen offenen Bedarf anfordern und bearbeiten. Andere
+Familien sehen keine allgemeinen Anfragen fremder Konten. Bootsbezogene Einträge
+folgen den bestehenden Bootsrechten. Bestellte Positionen können nur noch von
+der Leitung bearbeitet werden. Ein Statuswechsel dokumentiert einen Einkauf;
+die App löst keine Bestellung oder Zahlung bei einem Lieferanten aus.
+
+## ChatGPT-Plugin
+
+Siehe `CHATGPT.md`. Die Verbindung nutzt persönliche OAuth-Freigabe und dieselben
+serverseitigen Rechte. Unter **ChatGPT → Meine verbundenen Zugänge** kann jedes
+Mitglied seine Freigaben widerrufen. Kontosperre und Rollenänderung wirken sofort;
+ein Passwortwechsel widerruft vorhandene Chat-Zugänge und andere App-Sitzungen.

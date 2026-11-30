@@ -92,6 +92,38 @@ const migrations: { version: number; statements: string[] }[] = [
     `CREATE INDEX media_person ON media(person_id)`,
     `CREATE INDEX media_regatta ON media(regatta_id)`,
   ]},
+  {version:5,statements:[
+    `CREATE TABLE boat_types (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE CHECK(length(trim(name)) BETWEEN 1 AND 80), parts TEXT NOT NULL DEFAULT '["Rumpf","Segel","Mast","Baum","Schwert","Ruder","Leinen"]')`,
+    `INSERT INTO boat_types(id,name,parts) VALUES ('opti','Opti','["Rumpf","Segel","Mast","Baum","Spriet","Schwert","Ruder und Pinne","Leinen","Kleinteile"]'),('ilca','ILCA','["Rumpf","Segel","Mastunterteil","Mastoberteil","Baum","Schwert","Ruder und Pinne","Leinen","Kleinteile"]')`,
+    `ALTER TABLE boats ADD COLUMN type_id TEXT REFERENCES boat_types(id)`,
+    `UPDATE boats SET type_id='opti'`,
+    `ALTER TABLE people ADD COLUMN first_name TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE people ADD COLUMN last_name TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE people ADD COLUMN member_only INTEGER NOT NULL DEFAULT 0 CHECK(member_only IN (0,1))`,
+    `UPDATE people SET first_name=CASE WHEN instr(trim(name),' ')>0 THEN substr(trim(name),1,instr(trim(name),' ')-1) ELSE trim(name) END, last_name=CASE WHEN instr(trim(name),' ')>0 THEN ltrim(substr(trim(name),instr(trim(name),' ')+1)) ELSE '' END`,
+    `INSERT INTO people(id,name,kind,email,member_only) SELECT 'account-' || u.id,u.email,'guardian',u.email,1 FROM users u JOIN profiles p ON p.id=u.id WHERE p.person_id IS NULL AND p.role IN ('admin','youth')`,
+    `UPDATE profiles SET person_id='account-' || id WHERE person_id IS NULL AND role IN ('admin','youth')`,
+    `CREATE TABLE training_registrations (id TEXT PRIMARY KEY, event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE, child_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE, status TEXT NOT NULL CHECK(status IN ('registered','cancelled')), registered_by TEXT REFERENCES users(id) ON DELETE SET NULL, updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')), UNIQUE(event_id,child_id))`,
+    `CREATE INDEX training_registrations_event ON training_registrations(event_id)`,
+    `CREATE INDEX training_registrations_child ON training_registrations(child_id)`,
+  ]},
+
+  {version:6,statements:[
+    `CREATE TABLE oauth_clients(id TEXT PRIMARY KEY,name TEXT NOT NULL,redirect_uris TEXT NOT NULL)`,
+    `CREATE TABLE oauth_requests(id TEXT PRIMARY KEY,client_id TEXT NOT NULL REFERENCES oauth_clients(id) ON DELETE CASCADE,redirect_uri TEXT NOT NULL,challenge TEXT NOT NULL,state TEXT NOT NULL,scope TEXT NOT NULL,resource TEXT NOT NULL,expires_at INTEGER NOT NULL)`,
+    `CREATE TABLE oauth_codes(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,client_id TEXT NOT NULL REFERENCES oauth_clients(id) ON DELETE CASCADE,redirect_uri TEXT NOT NULL,challenge TEXT NOT NULL,scope TEXT NOT NULL,resource TEXT NOT NULL,expires_at INTEGER NOT NULL,used_at INTEGER)`,
+    `CREATE TABLE oauth_access(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,client_id TEXT NOT NULL REFERENCES oauth_clients(id) ON DELETE CASCADE,scope TEXT NOT NULL,resource TEXT NOT NULL,grant_id TEXT NOT NULL,expires_at INTEGER NOT NULL)`,
+    `CREATE TABLE oauth_refresh(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,client_id TEXT NOT NULL REFERENCES oauth_clients(id) ON DELETE CASCADE,scope TEXT NOT NULL,resource TEXT NOT NULL,grant_id TEXT NOT NULL,expires_at INTEGER NOT NULL)`,
+    `CREATE INDEX oauth_access_user ON oauth_access(user_id,grant_id)`,
+    `CREATE INDEX oauth_refresh_user ON oauth_refresh(user_id,grant_id)`,
+  ]},
+
+  {version:7,statements:[
+    `CREATE TABLE shopping_items(id TEXT PRIMARY KEY,boat_id TEXT REFERENCES boats(id) ON DELETE SET NULL,title TEXT NOT NULL CHECK(length(trim(title)) BETWEEN 1 AND 160),quantity TEXT NOT NULL DEFAULT '1' CHECK(length(quantity) BETWEEN 1 AND 60),note TEXT NOT NULL DEFAULT '',supplier TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'needed' CHECK(status IN ('needed','ordered','delivered')),created_by TEXT REFERENCES users(id) ON DELETE SET NULL,created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),ordered_at TEXT,delivered_at TEXT)`,
+    `CREATE INDEX shopping_items_status ON shopping_items(status,boat_id)`,
+    `CREATE INDEX shopping_items_creator ON shopping_items(created_by)`,
+  ]},
+
 ];
 
 let ready: Promise<void> | null = null;

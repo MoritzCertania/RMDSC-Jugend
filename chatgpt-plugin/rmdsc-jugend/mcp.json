@@ -1,0 +1,27 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "rmdsc-jugend": {
+      "type": "streamable-http",
+      "url": "https://rmdsc-jugend.pistenfund-a96a.workers.dev/mcp",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "oauth",
+            "client": {
+              "mode": "dcr"
+            },
+            "baseScopes": [
+              "rmdsc:read"
+            ],
+            "defaultScopes": [
+              "rmdsc:read",
+              "rmdsc:write"
+            ],
+            "oidcEnabled": false
+          }
+        }
+      }
+    }
+  }
+}

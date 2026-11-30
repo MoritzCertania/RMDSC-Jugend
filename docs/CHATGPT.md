@@ -1,0 +1,68 @@
+# RMDSC Jugend als ChatGPT-Plugin
+
+## Verbindung
+
+MCP-Endpunkt: `https://rmdsc-jugend.pistenfund-a96a.workers.dev/mcp`.
+Transport: Streamable HTTP, JSON-RPC. Persönliche Anmeldung über OAuth
+Authorization Code mit PKCE (S256), dynamischer Client-Registrierung und
+Resource-Indikator. Kein gemeinsamer Admin-Schlüssel und keine Passwörter im Plugin.
+
+Das private Plugin-Paket liegt im Projekt unter `chatgpt-plugin/`; es wird nach
+Veröffentlichung des Servers separat im ChatGPT-Konto gespeichert. Die vollständige
+Verbindung ist erst hergestellt, wenn der Nutzer die Anmeldung/Freigabe auf der
+RMDSC-Seite abgeschlossen hat. Ein Plugin-Upload allein ist keine Anmeldung.
+
+Jedes Mitglied verbindet sein eigenes Vereinskonto. Die Freigabe kann nur lesend
+oder zusätzlich für zulässige Aktionen erfolgen. Zugriffstokens gelten eine Stunde,
+rotierende Refresh-Tokens maximal 30 Tage. Nur gehashte Tokens werden gespeichert.
+Sperren und Rollenänderungen werden bei jedem Aufruf erneut berücksichtigt.
+
+## Beispiele für Chat und Sprache
+
+- „Welche Reparaturen sind noch offen?“
+- „Lege für GER 123456 einen Auftrag an: Ruderbeschlag prüfen.“
+- „Markiere den Reparaturauftrag als erledigt.“
+- „Lege ein ILCA-Boot mit Segelnummer GER 123456 an.“
+- „Zeige mir meine Kinder und die nächsten passenden Trainings.“
+- „Melde mein Kind zum Samstagstraining an.“
+- „Ziehe die Anmeldung meines Kindes zurück.“
+- „Setze zwei neue Schoten für dieses Boot auf die Einkaufsliste.“
+- „Was müssen wir noch bestellen?“
+- „Markiere die Einkaufsposition als bestellt / geliefert.“
+- „Ergänze den Bericht zur Regatta.“
+- „Wer hat gerade Adminrechte?“
+
+Mehrdeutige Namen oder Termine müssen zuerst aufgelöst werden. Die Verbindung
+kann keine fremden Familien-/Gruppendaten lesen und keine zusätzlichen Rechte
+vergeben. Einkaufswerkzeuge erfassen und dokumentieren Bedarf; sie kaufen nicht
+bei externen Lieferanten ein. Spracheingabe erfolgt über ChatGPT.
+
+## Berechtigungen
+
+Lesewerkzeuge liefern ausschließlich die in der Web-App freigegebenen Daten.
+Leitung/Admin verwalten Material, Boote, Einkauf und Mitglieder; nur Admins
+verwalten Kontorollen. Trainer planen eigene Termine und verwalten Anmeldungen
+ihrer Gruppen. Eltern melden eigene Kinder an und fordern eigenen Bedarf an.
+Berechtigungen werden im Worker geprüft, nicht nur durch das Sprachmodell.
+
+## Verwalten und widerrufen
+
+In der Web-App **ChatGPT** öffnen, aktive Verbindungen kontrollieren und bei Bedarf
+**Zugriff widerrufen** wählen. Auch Passwortänderungen widerrufen bestehende
+Chat-Zugänge. Das Plugin muss danach erneut persönlich verbunden werden.
+
+Optional lässt sich die verifizierte private Plugin-URL als Cloudflare-Variable
+oder Secret `CHATGPT_PLUGIN_URL` hinterlegen; dann erscheint der direkte Link in
+der App. Diese URL ist kein Zugangsschlüssel. Die bereits vorhandene
+`keep_vars`-Einstellung bewahrt Dashboard-Einstellungen bei neuen Deployments.
+
+## Betrieb und Prüfung
+
+Migration 5 ergänzt Bootstypen, Namensfelder, Mitgliederverknüpfung und Anmeldungen;
+Migration 6 OAuth-Daten; Migration 7 Einkaufspositionen. Vorhandene Migrationen
+und bestehende Datensätze werden nicht ersetzt. D1-Backups enthalten die neuen
+Tabellen; sie müssen weiterhin vertraulich und verschlüsselt behandelt werden.
+
+GitHub und lokale Tests prüfen Familiengrenzen, Rollen, Einkaufstatus, Profil,
+PKCE, Redirect-Bindung, CSRF, Code-Replay, Refresh-Rotation, Widerruf und
+Passwortwechsel. Der Browser-Test nutzt ausschließlich isolierte Testkonten.

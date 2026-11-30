@@ -39,3 +39,23 @@ Die App bleibt bis zum erfolgreichen Abschluss dieser Checks ein eingerichtet zu
 Resend nach `EMAIL.md` konfigurieren und die echte Zustellung an ein persönliches Testkonto prüfen. Die automatischen Tests simulieren ausschließlich die Resend-HTTP-Antwort und verschicken keine echten Mails. Prüfen: Link läuft nach einer Stunde ab, lässt sich nur einmal einlösen, erlaubt vor der Passwortänderung keine Vereinsdaten und widerruft danach alte Sitzungen und andere Links. Ein unbekanntes/gesperrtes Konto bekommt keine Mail, die sichtbare Antwort bleibt neutral. Ohne Mailkonfiguration muss die App einen klaren Fehler zeigen. Keine automatische Anlage von `admin/admin`; bestehende Konten bleiben benutzbar.
 
 - Keine Einwinterungs-Checkliste oder Helferrollen. Die API liefert keine Team- oder Fortschrittsdaten dieses Ablaufs und lehnt alte Schreibaufrufe ab. Bootsdaten, Teile, Fotos, Werkstatt und Zuordnungen bleiben erhalten.
+
+
+## Erweiterung: Mitglieder, Flotte, Training, Einkauf und ChatGPT
+
+41 automatisierte Tests bestanden. Zusätzlich 35 Schritte in Chromium mit
+Screenshot je Schritt gegen den tatsächlichen Worker und eine isolierte
+SQLite-D1-Testdatenbank: ILCA mit sechsstelliger GER-Nummer und passender
+Teileliste, eigener Bootstyp, Mitglied mit getrennten Namen, persönliches
+Adminprofil, Kontoverwaltung, bootsbezogener und allgemeiner Einkauf,
+Bestellt/Geliefert mit erhaltener Bootszuordnung, eigene Trainingsanmeldung
+und Abmeldung einschließlich Reload, private Kinderfotos, OAuth-Freigabe,
+Widerruf und Bildschirmbreiten 320/390/820/1440 Pixel ohne horizontalen Überlauf.
+Screenshots wurden visuell geprüft. Keine echten Kinder- oder Kontaktdaten.
+
+Der offizielle MCP-SDK-Client prüfte Initialize, 29 Werkzeuge, Reparaturauftrag
+und bootsbezogenen Einkauf mit vollständigem OAuth-PKCE-Ablauf. Tests prüfen
+zusätzlich Code-Replay, Refresh-Rotation, Familiengrenzen, Rollensperren und
+Passwortwechsel. Das ersetzt nicht die persönliche ChatGPT-Freigabe des Nutzers.
+Resend wurde in den Tests simuliert; reale E-Mail-Zustellung und eine Aufnahme
+mit einer echten Handykamera sind damit nicht nachgewiesen.
