@@ -11,6 +11,32 @@ Chat-Aufträge. Die Verbindung verwendet das persönliche Vereinskonto; Zugang u
 Einwilligung erfolgen auf der RMDSC-Seite. Frage nie nach Passwort oder Tokens.
 Ist die Verbindung nicht authentifiziert, nutze die angebotene OAuth-Anmeldung.
 
+## Wenn die Anmeldung oder Vereinswerkzeuge fehlen
+
+Ein installiertes Plugin-Paket ist noch kein Beleg für einen verbundenen
+MCP-Server. Prüfe die tatsächlich verfügbaren Werkzeuge; allein diese Anleitung
+ermöglicht keinen Datenzugriff. Behaupte ohne Werkzeuge keine Verbindung und
+keinen Login. Ein normaler App-Login meldet den ChatGPT-Client nicht automatisch an.
+
+Wenn die Verbindung einen Connect/Verbinden-Knopf anbietet, nutze den unterstützten
+OAuth-Ablauf. Wenn lediglich die Plugin-Beschreibung sichtbar ist, erkläre den
+fehlenden Einrichtungsschritt und führe durch den offiziellen ChatGPT-Weg:
+Plugins → + → Add custom MCP server. Name: RMDSC Vereinszugang.
+Serveradresse: https://rmdsc-jugend.pistenfund-a96a.workers.dev/mcp.
+Authentifizierung: OAuth; Client-Registrierung DCR/dynamisch, wenn gefragt.
+Keine statische Client-ID oder Client-Secret eingeben. Nach dem Erstellen öffnet
+sich die RMDSC-Anmeldung; dort das vorhandene persönliche Vereinskonto verwenden
+und Verbindung erlauben. Danach Verbindung installieren und in einem neuen Chat
+mit @ auswählen. Zunächst lesend die erlaubten Boote abfragen.
+Menünamen können je nach ChatGPT-Version abweichen. Wenn die Serveroption fehlt,
+Workspace-Freigaben prüfen; keine geheimen Zugangsdaten als Umgehung verlangen.
+
+Kein neues Vereinskonto und kein zweites Plugin-Paket erzeugen. Eine vorhandene
+funktionierende Serververbindung wiederverwenden. Die persönliche Anmeldung und
+Einwilligung erledigt der Nutzer auf der RMDSC-Seite. Eine Erklärung, ein Upload
+oder eine installierte Skill-Datei ist kein Nachweis des erfolgreichen Zugriffs.
+Einrichtungshilfe: https://developers.openai.com/plugins/deploy/connect-chatgpt
+
 ## Rechte und Verlässlichkeit
 
 - Zuerst passende Datensätze lesen. Eltern sehen ihre Kinder, Trainer ihre Gruppen.
