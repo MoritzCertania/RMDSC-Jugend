@@ -400,3 +400,10 @@ test("Cloudflare-Worker: Anmeldung, Rollen, Familien, Optis, Termine und Fotos",
     assert.equal((await call("/api/auth/login", { body: { email: "trainer-b@example.invalid", password: PW } })).status, 429);
   });
 });
+
+// 50 Fehlbedienungen: jeder Fall hat eine eigene D1-Testdatenbank und prüft
+// neben Fehlerantworten auch den erhaltenen Zustand. Gleicher Katalog im Browser.
+import {usabilityCases,createUsabilityFixture} from './usability-cases.mjs';
+for(const scenario of usabilityCases)test('UC'+String(scenario.id).padStart(2,'0')+': '+scenario.title,async t=>{
+ const f=await createUsabilityFixture();t.after(()=>f.close());await scenario.run(f);
+});

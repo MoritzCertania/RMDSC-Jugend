@@ -20,7 +20,9 @@ export async function api<T = any>(
 // Fotos verkleinern, bevor sie hochgeladen werden: laengste Seite 1600 px, JPEG.
 // Spart Speicher (D1) und Datenvolumen; fuer Schadensfotos reicht das.
 export async function shrinkPhoto(file: File): Promise<Blob> {
-  const bitmap = await createImageBitmap(file);
+  const bitmap = await createImageBitmap(file).catch(() => {
+    throw new Error("Dieses Foto kann nicht geöffnet werden. Bitte eine gültige JPEG-, PNG- oder WebP-Datei auswählen.");
+  });
   const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(bitmap.width * scale);
