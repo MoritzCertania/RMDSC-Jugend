@@ -388,7 +388,9 @@ test("Cloudflare-Worker: Anmeldung, Rollen, Familien, Optis, Termine und Fotos",
 
   await t.test("Löschen: Termine von Trainern, Personen nur von Manager", async () => {
     assert.equal((await call("/api/delete", { cookie: ta, body: { table: "events", id: eventB } })).status, 403);
-    await ok(call("/api/delete", { cookie: ta, body: { table: "events", id: eventA } }));
+    assert.equal((await call("/api/delete", { cookie: ta, body: { table: "events", id: eventA } })).status,400);
+    await ok(call("/api/events/status",{cookie:ta,body:{event_id:eventA,status:"cancelled",reason:"TEST abgesagt"}}));
+    assert.equal((await data(pa)).events.find(e=>e.id===eventA).status,"cancelled");
     assert.equal((await call("/api/delete", { cookie: pa, body: { table: "people", id: kidB } })).status, 403);
     const r = await call("/api/delete", { cookie: youth, body: { table: "groups", id: b } });
     assert.match(r.data.error, /hängt mit anderen Daten/);

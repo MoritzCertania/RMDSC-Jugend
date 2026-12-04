@@ -98,3 +98,15 @@ Siehe `CHATGPT.md`. Die Verbindung nutzt persönliche OAuth-Freigabe und dieselb
 serverseitigen Rechte. Unter **ChatGPT → Meine verbundenen Zugänge** kann jedes
 Mitglied seine Freigaben widerrufen. Kontosperre und Rollenänderung wirken sofort;
 ein Passwortwechsel widerruft vorhandene Chat-Zugänge und andere App-Sitzungen.
+
+## Absagen, Anwesenheit und Hinweise
+
+Im Termin „Termin absagen“ wählen und einen kurzen Grund angeben. Die Absage
+kann zurückgenommen werden; beide Aktionen informieren die betroffenen Konten.
+Anmeldungen bleiben erhalten. Nur Admins können einen abgesagten Termin nach
+klarer Löschbestätigung einschließlich Anmelde-/Anwesenheitshistorie entfernen.
+
+Anwesenheit ist im Trainingsdialog ab 30 Minuten vor Beginn erfassbar. Eltern
+sehen den eigenen Status, können ihn aber nicht selbst setzen. Die Glocke
+öffnet persönliche Benachrichtigungen. Unter Verwaltung stehen Versandstatus,
+Testmail an das eigene Konto und Sicherungshinweise.

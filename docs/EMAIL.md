@@ -103,3 +103,17 @@ Wenn auch E-Mailzustellung und alle Admin-Zugänge ausfallen, muss der Betreiber
 Mailkonfiguration bzw. Kontensperre über Cloudflare reparieren. Es existiert bewusst
 kein öffentliches universelles Notfallpasswort. Ein Datenbank-Restore ist kein
 normaler Passwort-Reset und würde neuere Vereinsdaten zurücksetzen.
+
+## Absagen und Versandkontrolle
+
+Absage-/Rücknahmehinweise werden zusätzlich geschützt in der App gespeichert.
+Ihre E-Mails verwenden eine dauerhafte D1-Warteschlange, einen Cron alle fünf
+Minuten und Resend-Idempotenzschlüssel. Admins sehen unter Verwaltung den
+Versandstatus und können eine Test-E-Mail an das eigene Konto senden. Ein
+Versandstatus „An Maildienst übergeben“ ist keine Zustellbestätigung.
+Nach spätestens sechs automatischen Versuchen wird eine Nachricht angehalten;
+unklare Versuche werden nach 23 Stunden nicht automatisch erneut versandt,
+weil Resend Idempotenzschlüssel nur 24 Stunden vorhält. Kontosperren,
+Gruppenwechsel und zurückgenommene Absagen werden vor dem Versand geprüft.
+Die Passwort-Wiederherstellung versendet weiterhin direkt kurzlebige Links;
+sie legt keine Link-Geheimnisse in der Absagewarteschlange ab.
