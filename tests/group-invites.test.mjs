@@ -5,7 +5,7 @@ import {createD1} from "./d1.mjs";
 import {hashPassword,sha256} from "../worker/auth.ts";
 
 const origin="https://app.test";
-const password="Sicher-Test-2026!";
+const password="Aa1!"+crypto.randomUUID();
 const db=createD1();
 const env={DB:db,ASSETS:{fetch:async()=>new Response("asset")}};
 

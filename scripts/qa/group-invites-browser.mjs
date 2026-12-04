@@ -44,7 +44,7 @@ async function viewAdmin(p){
   await p.locator(".sidebar").getByRole("button",{name:"Verwaltung",exact:true}).click();
   await p.getByRole("heading",{name:"Vereinslinks für mehrere Anmeldungen"}).waitFor();
 }
-const syntheticPassword="Sicher-Test-2026!";
+const syntheticPassword="Aa1!"+crypto.randomUUID();
 async function fillInvitation(p,link,name,email,submit=true){
   await p.goto(link);
   await p.getByRole("heading",{name:"Vereinskonto anlegen",exact:true}).waitFor();
