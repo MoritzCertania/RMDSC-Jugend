@@ -34,6 +34,7 @@
   // E-Mailversand: RESEND_API_KEY als Secret, MAIL_FROM als verifizierten Absender
   // im Cloudflare-Dashboard setzen. Keine Zugangsdaten hier eintragen.
   "observability": { "enabled": true },
+  "triggers": { "crons": ["*/5 * * * *"] },
   // Bis eine Vereins-Subdomain verbunden ist, laeuft die App unter
   // rmdsc-jugend.<konto>.workers.dev. Vorschauadressen je Version aus,
   // damit es keine weiteren oeffentlichen Kopien gibt.

@@ -122,6 +122,8 @@ export class Policy {
     if (!this.ctx.role) return empty;
     const d = this.data;
     return {
+      notifications:(d.notifications||[]).filter(n=>n.user_id===this.ctx.uid),
+      training_attendance:(d.training_attendance||[]).filter(r=>this.canChild(r.child_id)&&d.events.some(e=>e.id===r.event_id&&this.canGroup(e.group_id))),
       regattas: (d.regattas || []).filter(r => this.canGroup(r.group_id)),
       media: (d.media || []).filter(m => this.canMedia(m)),
       shopping_items:(d.shopping_items||[]).filter(i=>this.manager||i.created_by===this.ctx.uid||(i.boat_id&&this.canBoat(i.boat_id))),

@@ -1,6 +1,8 @@
 // Cloudflare Worker: liefert die App aus (statische Assets) und beantwortet /api/*.
 // Ersetzt Supabase (Anmeldung, Datenbank, Fotospeicher, Admin-Function).
 // Daten liegen in D1, Fotos verkleinert als BLOB ebenfalls in D1.
+import { changeEventStatus, recordAttendance } from './training.ts';
+import {drainOutbox,operationsStatus,sendClubMail} from './outbox.ts';
 import { chatRoutes, type ChatUser } from "./chat.ts";
 import { ensureSchema } from "./schema.ts";
 import { normalizeSailNumber } from "../src/boats.ts";
@@ -31,7 +33,7 @@ import {
 } from "./types.ts";
 
 const TABLES = [
-  "boat_types", "training_registrations", "shopping_items",
+  "notifications", "training_attendance", "boat_types", "training_registrations", "shopping_items",
   "regattas", "media",
   "groups",
   "people",
@@ -72,6 +74,10 @@ type User = {
 };
 
 export default {
+  async scheduled(_controller: unknown,env:Env,context:ExecutionContext) {
+    await ensureSchema(env.DB);
+    context.waitUntil(drainOutbox(env));
+  },
   async fetch(request: Request, env: Env, context?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     if (!url.pathname.startsWith("/api/") && !url.pathname.startsWith("/oauth/") && !url.pathname.startsWith("/.well-known/") && url.pathname !== "/mcp") return env.ASSETS.fetch(request);
@@ -465,6 +471,44 @@ async function handle(request: Request, env: Env, url: URL, context?: ExecutionC
     const person=await db.prepare("SELECT * FROM people WHERE id=?1").bind(user.profile.person_id).first();
     return json({person:person?fromDb("people",person):null});
   }
+  if(path==="/api/events/status"&&method==="POST"){
+    const user=requireRole(await currentUser(request,db));
+    const result=await changeEventStatus(db,user,await loadAll(db),await body(request));
+    if(context)context.waitUntil(drainOutbox(env));else await drainOutbox(env);
+    return json(result);
+  }
+  if(path==="/api/training-attendance"&&method==="POST"){
+    const user=requireRole(await currentUser(request,db));
+    return json(await recordAttendance(db,user,await loadAll(db),await body(request)));
+  }
+  if(path==="/api/notifications/read"&&method==="POST"){
+    const user=requireRole(await currentUser(request,db)),b=await body(request);
+    if(b.all===true)await db.prepare("UPDATE notifications SET read_at=?1 WHERE user_id=?2 AND read_at IS NULL").bind(new Date().toISOString(),user.uid).run();
+    else{
+      const changed=await db.prepare("UPDATE notifications SET read_at=COALESCE(read_at,?1) WHERE id=?2 AND user_id=?3").bind(new Date().toISOString(),String(b.id||""),user.uid).run();
+      if(!changed.meta?.changes)throw new HttpError(404,"Hinweis nicht gefunden.");
+    }
+    return json({ok:true});
+  }
+  if(path==="/api/operations"&&(method==="GET"||method==="POST")){
+    const user=requireRole(await currentUser(request,db));
+    if(user.role!=="admin")throw new HttpError(403,"Nur für Admins");
+    if(method==="POST"){
+      const b=await body(request);
+      if(b.action==="test_mail"){
+        if(!mailConfig(env))throw new HttpError(503,"Bitte zuerst Resend-Schlüssel, verifizierten Absender und App-Adresse einrichten.");
+        const recipient=emailAddress(user.email);if(!recipient)fail("Dein Konto hat keine gültige E-Mail-Adresse.");
+        try{await sendClubMail(env,recipient!,"RMDSC Jugend: Test-E-Mail","Der Maildienst deiner RMDSC-App ist erreichbar. Bitte bestätige durch Lesen dieser E-Mail, dass sie auch in deinem Postfach angekommen ist.");}
+        catch{throw new HttpError(502,"Der Maildienst hat die Test-E-Mail nicht angenommen. Bitte Schlüssel und verifizierte Absenderdomain in Resend prüfen.");}
+        return json({ok:true,message:"Der Maildienst hat die Test-E-Mail angenommen. Bitte dein Postfach prüfen."});
+      }
+      if(b.action!=="retry_mail")fail("Unbekannte Aktion.");
+      const cutoff=nowSec()-23*3600;
+      await db.prepare("UPDATE mail_outbox SET state='pending',next_attempt_at=0,attempts=0 WHERE state='failed' AND (first_attempt_at IS NULL OR first_attempt_at>?1)").bind(cutoff).run();
+      if(context)context.waitUntil(drainOutbox(env));else await drainOutbox(env);
+    }
+    return json(await operationsStatus(env));
+  }
   if (path === "/api/training-registration" && method === "POST") {
     const user=requireRole(await currentUser(request,db));
     return json(await registerTraining(db,user,await body(request)));
@@ -803,6 +847,8 @@ async function remove(db: D1Database, user: User, b: Row, snapshot?: Data) {
   if (!row) throw new HttpError(404, "Eintrag nicht gefunden.");
   const allowed = table === "events" ? SPECS.events.may(p, row, row) : table === "shopping_items" ? SPECS.shopping_items.may(p,row,row) : p.manager;
   if (!allowed) throw new HttpError(403, "Keine Berechtigung");
+  if(table==='events' && data.training_registrations.some(r=>r.event_id===id) && !(b.purge===true&&user.role==='admin'&&row.status==='cancelled'))
+    fail("Dieser Termin hat Anmeldungen. Bitte den Termin absagen, damit Hinweise und Anmeldehistorie erhalten bleiben.");
   if(table==='people' && await db.prepare("SELECT id FROM profiles WHERE person_id=?1 AND active=1 AND role IN ('admin','youth') LIMIT 1").bind(id).first())
     fail("Diese Person gehört zu einem aktiven Leitungskonto. Bitte zuerst das zugehörige Konto verwalten.");
   const statements = [db.prepare(`DELETE FROM ${table} WHERE id = ?1`).bind(id)];
@@ -1064,6 +1110,7 @@ async function registerTraining(db:D1Database,user:User,b:Row,snapshot?:Data) {
   const owns=p.manager || (user.role==="parent"&&d.guardians.some(g=>g.guardian_id===user.profile?.person_id&&g.child_id===child.id)) || (user.role==="trainer"&&p.canGroup(child.group_id));
   if(!owns)throw new HttpError(403,"Keine Berechtigung");
   if(event.kind!=="training"||!child.group_id||!p.ancestors(child.group_id).has(event.group_id))fail("Dieses Training passt nicht zur Gruppe des Kindes.");
+  if(event.status==='cancelled')fail("Dieses Training ist abgesagt. Deine bisherige Anmeldung bleibt erhalten.");
   if(new Date(event.starts_at).getTime()<=Date.now())fail("Dieses Training hat bereits begonnen.");
   if(!["registered","cancelled"].includes(b.status))fail("Ungültiger Anmeldestatus.");
   const id=uuid();
@@ -1113,6 +1160,10 @@ async function chatAction(db:D1Database,actor:ChatUser,name:string,a:Row,origin:
     case 'update_shopping_item':return save('shopping_items',{id:find(v.shopping_items,a.id,'Einkaufsposition').id,...take(['title','quantity','note','supplier']),...(a.boat!==undefined?{boat_id:a.boat?boat().id:null}:{})});
     case 'set_shopping_status':return save('shopping_items',{id:find(v.shopping_items,a.id,'Einkaufsposition').id,status:a.status});
     case 'withdraw_shopping_request':return remove(db,user,{table:'shopping_items',id:find(v.shopping_items,a.id,'Einkaufsposition').id},d);
+    case 'set_event_status':return changeEventStatus(db,user,d,{event_id:find(v.events,a.event,"Termin").id,status:a.status,reason:a.reason,revision:a.revision});
+    case 'record_training_attendance':return recordAttendance(db,user,d,{event_id:find(v.events,a.event,"Training").id,child_id:person(a.child,'child').id,status:a.status});
+    case 'list_training_attendance':return v.training_attendance.filter(r=>!a.event||r.event_id===find(v.events,a.event,"Training").id);
+    case 'list_notifications':return v.notifications.filter(r=>!a.unread||!r.read_at);
     case 'list_regattas':return search(v.regattas);
     case 'my_profile':return {role:user.role,email:user.email,person:v.people.find(r=>r.id===user.profile?.person_id)||null};
     case 'training_registrations':return {children:v.people.filter(r=>r.kind==='child'),registrations:v.training_registrations.filter(r=>!a.event||r.event_id===find(v.events,a.event,"Training").id)};
@@ -1138,7 +1189,7 @@ async function chatAction(db:D1Database,actor:ChatUser,name:string,a:Row,origin:
     case 'list_accounts':return adminAction(db,requireRole(user),{action:'accounts'},'');
     case 'set_account_role':return adminAction(db,requireRole(user),{action:'update',...take(['id','role','active'])},'');
     case 'invite_member':return adminAction(db,requireRole(user),{action:'invite',person_id:person(a.person).id,role:a.role},origin);
-    case 'delete_record':return remove(db,user,{table:a.table,id:a.id},d);
+    case 'delete_record':return remove(db,user,{table:a.table,id:a.id,purge:a.purge},d);
     default:throw new HttpError(404,'Unbekanntes Werkzeug.');
   }
 }

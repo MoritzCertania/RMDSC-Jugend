@@ -124,6 +124,19 @@ const migrations: { version: number; statements: string[] }[] = [
     `CREATE INDEX shopping_items_creator ON shopping_items(created_by)`,
   ]},
 
+  {version:8,statements:[
+    `ALTER TABLE events ADD COLUMN status TEXT NOT NULL DEFAULT 'scheduled' CHECK(status IN ('scheduled','cancelled'))`,
+    `ALTER TABLE events ADD COLUMN revision INTEGER NOT NULL DEFAULT 1`,
+    `ALTER TABLE events ADD COLUMN cancellation_reason TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE events ADD COLUMN cancelled_at TEXT`,
+    `CREATE TABLE training_attendance(id TEXT PRIMARY KEY,event_id TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,child_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,status TEXT NOT NULL CHECK(status IN ('present','absent','excused')),recorded_by TEXT REFERENCES users(id) ON DELETE SET NULL,updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),UNIQUE(event_id,child_id))`,
+    `CREATE INDEX attendance_event ON training_attendance(event_id)`,
+    `CREATE TABLE notifications(id TEXT PRIMARY KEY,user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,event_id TEXT REFERENCES events(id) ON DELETE SET NULL,event_revision INTEGER NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('event_cancelled','event_reinstated')),title TEXT NOT NULL,body TEXT NOT NULL,created_at TEXT NOT NULL,read_at TEXT,UNIQUE(user_id,event_id,event_revision))`,
+    `CREATE INDEX notifications_user ON notifications(user_id,created_at)`,
+    `CREATE TABLE mail_outbox(id TEXT PRIMARY KEY,notification_id TEXT NOT NULL UNIQUE REFERENCES notifications(id) ON DELETE CASCADE,state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','sending','sent','failed','skipped')),attempts INTEGER NOT NULL DEFAULT 0,next_attempt_at INTEGER NOT NULL DEFAULT 0,lease_until INTEGER NOT NULL DEFAULT 0,claim TEXT,sent_at TEXT,last_error TEXT,provider_id TEXT,first_attempt_at INTEGER)`,
+    `CREATE INDEX outbox_due ON mail_outbox(state,next_attempt_at)`,
+  ]},
+
 ];
 
 let ready: Promise<void> | null = null;

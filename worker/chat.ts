@@ -111,6 +111,7 @@ export async function chatRoutes(request:Request,env:Env,access:ChatAccess):Prom
        const rule=properties[key];if(!rule)return true;
        if(rule.type==='string'&&(typeof value!=='string'||value.length>10000))return true;
        if(rule.type==='boolean'&&typeof value!=='boolean')return true;
+       if(rule.type==='integer'&&!Number.isInteger(value))return true;
        if(rule.type==='array'&&(!Array.isArray(value)||value.length>100||value.some(x=>typeof x!=='string')))return true;
        return rule.enum&&!rule.enum.includes(value);
      });

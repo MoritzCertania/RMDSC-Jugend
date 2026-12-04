@@ -27,6 +27,7 @@ import {
   MessageSquare,
   UserRound,
   ShoppingCart,
+  Bell,
 } from "lucide-react";
 import {
   api,
@@ -40,13 +41,14 @@ import {
   type Row,
 } from "./lib";
 import "./style.css";
+import {AttendancePanel,EventStatusPanel,Notifications,OperationsPanel} from './training-tools';
 import {ShoppingList} from "./shopping";
 import {MyProfile,TrainingSignup,ChatConnections} from "./member-tools";
 import {Cover, MediaPanel, Regattas} from "./maritime";
 import { berlinDate, berlinISO } from "./time";
 import { boatLabel, matchesBoat, normalizeSailNumber } from "./boats";
 const tables = [
-  "boat_types", "training_registrations", "shopping_items",
+  "notifications", "training_attendance", "boat_types", "training_registrations", "shopping_items",
   "regattas", "media",
   "groups",
   "people",
@@ -66,6 +68,7 @@ const empty = () =>
   Object.fromEntries(tables.map((t) => [t, []])) as unknown as Data;
 const names: Record<string, string> = {
   home: "Übersicht",
+  notifications:"Benachrichtigungen",
   boats: "Bootsflotte",
   profile:"Mein Profil",
   chat:"ChatGPT",
@@ -79,6 +82,7 @@ const names: Record<string, string> = {
 };
 const icons: Record<string, typeof Anchor> = {
   home: LayoutDashboard,
+  notifications:Bell,
   boats: Sailboat,
   profile:UserRound,
   chat:MessageSquare,
@@ -458,7 +462,7 @@ function App() {
     );
   });
   const nextEvents = eventList
-    .filter((e) => new Date(e.ends_at) >= new Date())
+    .filter((e) => e.status!=="cancelled" && new Date(e.ends_at) >= new Date())
     .slice(0, 4);
 
   const navItems = [
@@ -470,6 +474,7 @@ function App() {
     "regattas",
     "people",
     "profile",
+    "notifications",
     "chat",
     ...(isAdmin ? ["settings"] : []),
   ];
@@ -545,6 +550,7 @@ function App() {
             <strong>{names[page]}</strong>
           </span>
           <div className="top-right">
+            <button className="icon notification-bell" aria-label={'Benachrichtigungen ('+data.notifications.filter(n=>!n.read_at).length+' ungelesen)'} onClick={()=>nav('notifications')}><Bell size={18}/>{data.notifications.some(n=>!n.read_at)&&<span>{data.notifications.filter(n=>!n.read_at).length}</span>}</button>
             <button
               className="icon"
               aria-label="Daten aktualisieren"
@@ -572,6 +578,7 @@ function App() {
           {isAdmin && session.user.email === "admin" && <div className="notice">
             Du nutzt noch das allgemeine Admin-Konto. Lege über Menschen &amp; Gruppen einen persönlichen Kontakt mit E-Mail-Adresse an und lade ihn unter Verwaltung als Admin ein. So kannst du dein Passwort später selbst per E-Mail zurücksetzen. Sperre das allgemeine Konto erst, wenn dein persönlicher Zugang funktioniert.
           </div>}
+          {page === "notifications" && <Notifications items={data.notifications} refresh={load}/>}
           {page === "home" && (
             <>
               <div className="page-heading">
@@ -1148,7 +1155,7 @@ function App() {
                                 setModal({ type: "event", row: e })
                               }
                             >
-                              {time(e.starts_at)} {e.title}
+                              {e.status==="cancelled"?"Abgesagt · ":""}{time(e.starts_at)} {e.title}
                               <small>{group(e.group_id)}</small>
                             </button>
                           ))}
@@ -1208,7 +1215,7 @@ function App() {
                   diesem Gerät, Abmelden beendet sie sofort. Es gibt keine
                   Analyse- oder Werbetracker.
                 </p>
-                <h2>Freiwillige ChatGPT-Verbindung</h2><p>Du kannst dein persönliches Konto ausdrücklich mit ChatGPT verbinden. OpenAI verarbeitet dann die im Chat angefragten Daten im Rahmen deiner Kontorechte. Die Freigabe kannst du unter ChatGPT jederzeit widerrufen; ein Passwortwechsel beendet bestehende Chat-Zugänge. Trainingsanmeldungen und Einkaufsbedarf werden für die Vereinsorganisation gespeichert.</p>
+                <h2>Freiwillige ChatGPT-Verbindung</h2><p>Du kannst dein persönliches Konto ausdrücklich mit ChatGPT verbinden. OpenAI verarbeitet dann die im Chat angefragten Daten im Rahmen deiner Kontorechte. Die Freigabe kannst du unter ChatGPT jederzeit widerrufen; ein Passwortwechsel beendet bestehende Chat-Zugänge. Trainingsanmeldungen, Anwesenheit, persönliche Benachrichtigungen und Einkaufsbedarf werden für die Vereinsorganisation gespeichert.</p>
                 <h2>Auskunft, Berichtigung und Löschung</h2>
                 <p>
                   Wende dich für Auskunft, Datenexport, Berichtigung oder
@@ -1236,6 +1243,7 @@ function App() {
                 title="Vereinsverwaltung"
                 text="Konten, Rollen und Datenschutz zentral pflegen."
               />
+              <OperationsPanel/>
               <section className="panel admin-roster"><h2>Wer hat Adminrechte?</h2><p className="subtle">Aktive Admins können Konten, Rollen und Einstellungen verwalten. Das eigene Konto bleibt geschützt.</p><div className="admin-chips">{accounts.filter(a=>a.role==='admin'&&a.active).map(a=><span className="badge" key={a.id}><ShieldCheck size={15}/>{a.people?.name||a.email}{a.id===profile.id?' · Du':''}</span>)}</div></section>
               <section className="panel">
                 <div className="panel-heading">
@@ -1483,7 +1491,7 @@ function EventCard({
   onClick: () => void;
 }) {
   return (
-    <button className="event-card" onClick={onClick}>
+    <button className={"event-card"+(e.status==="cancelled"?" is-cancelled":"")} onClick={onClick}>
       <div className="event-date">
         <span>
           {new Date(e.starts_at).toLocaleDateString("de-DE", {
@@ -1502,7 +1510,7 @@ function EventCard({
         <span className="event-kind">
           {groupName} · {eventTypes[e.kind]}
         </span>
-        <h3>{e.title}</h3>
+        <h3>{e.status==="cancelled"&&<span className="badge amber">Abgesagt</span>} {e.title}</h3>
         <p>
           {time(e.starts_at)}–{time(e.ends_at)} ·{" "}
           {e.location || "Ort noch offen"}
@@ -1546,8 +1554,8 @@ function Editor({
   person,
   group,
 }: EditorProps) {
-  const r = modal.row;
   const t = modal.type;
+  const r = t==="event"&&modal.row?.id ? data.events.find(e=>e.id===modal.row!.id)||modal.row : modal.row;
   const [tab, setTab] = useState("check");
   const [kind, setKind] = useState(r?.kind || "child");
   const [eventGroup, setEventGroup] = useState(r?.group_id || "");
@@ -1699,7 +1707,9 @@ function Editor({
       {(t === "part" || t === "job") && r?.boat_id && (
         <p className="subtle">{boatLabel(data.boats.find(b => b.id === r.boat_id))}</p>
       )}
+      {t === "event" && r?.id && <EventStatusPanel event={r} profile={profile} refresh={()=>run(async()=>{},false)} onDeleted={close}/>}
       {t === "event" && r?.id && <TrainingSignup event={r} people={data.people} groups={data.groups} registrations={data.training_registrations} profile={profile} guardians={data.guardians} refresh={()=>run(async()=>{},false)}/>}
+      {t === "event" && r?.id && <AttendancePanel event={r} people={data.people} groups={data.groups} attendance={data.training_attendance} profile={profile} refresh={()=>run(async()=>{},false)}/>}
       {t === "boat" && r ? (
         <>
           <div className="detail-summary">
@@ -2366,7 +2376,7 @@ function Editor({
                     ? "Einladungslink erzeugen"
                     : "Speichern"}
               </Button>
-              {r?.id && t !== "part" && t !== "settings" && t !== "invite" && !(t === "person" && r.id === profile.person_id) && (
+              {r?.id && !(t==="event"&&data.training_registrations.some(a=>a.event_id===r.id)) && t !== "part" && t !== "settings" && t !== "invite" && !(t === "person" && r.id === profile.person_id) && (
                 <button
                   type="button"
                   className="danger text-btn"

@@ -93,3 +93,13 @@ Tabellen; sie müssen weiterhin vertraulich und verschlüsselt behandelt werden.
 GitHub und lokale Tests prüfen Familiengrenzen, Rollen, Einkaufstatus, Profil,
 PKCE, Redirect-Bindung, CSRF, Code-Replay, Refresh-Rotation, Widerruf und
 Passwortwechsel. Der Browser-Test nutzt ausschließlich isolierte Testkonten.
+
+## Weitere Werkzeuge: Absagen und Anwesenheit
+
+set_event_status sagt berechtigte eigene Termine ab oder nimmt eine Absage
+zurück; ein Grund ist bei Absage Pflicht. record_training_attendance erfasst
+Anwesenheit durch Trainer/Leitung. list_training_attendance liefert nur die
+berechtigten Kinder; list_notifications nur eigene Hinweise. E-Mail-Vormerkung
+ist keine behauptete Zustellung. delete_record mit purge=true darf ausschließlich
+ein Admin für einen abgesagten Termin nach ausdrücklichem endgültigem
+Löschauftrag einschließlich Historie verwenden.
