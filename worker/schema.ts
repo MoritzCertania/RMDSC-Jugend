@@ -137,6 +137,12 @@ const migrations: { version: number; statements: string[] }[] = [
     `CREATE INDEX outbox_due ON mail_outbox(state,next_attempt_at)`,
   ]},
 
+  {version:9,statements:[
+    `CREATE TABLE group_invites(id TEXT PRIMARY KEY, label TEXT NOT NULL CHECK(length(trim(label)) BETWEEN 1 AND 100), token_hash TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL, created_by TEXT REFERENCES users(id) ON DELETE SET NULL, disabled_at TEXT, disabled_by TEXT REFERENCES users(id) ON DELETE SET NULL)`,
+    `CREATE TABLE group_invite_signups(id TEXT PRIMARY KEY, invite_id TEXT NOT NULL REFERENCES group_invites(id), user_id TEXT UNIQUE REFERENCES users(id) ON DELETE SET NULL, created_at TEXT NOT NULL)`,
+    `CREATE INDEX group_invite_signups_invite ON group_invite_signups(invite_id,created_at)`,
+  ]},
+
 ];
 
 let ready: Promise<void> | null = null;

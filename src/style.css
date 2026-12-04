@@ -2065,3 +2065,11 @@ input,select,textarea { min-width:0;max-width:100%; }
 
 .event-status{margin:0 0 20px}.event-status .notice strong{display:flex;align-items:center;gap:8px}.event-status .notice p{margin:10px 0}.event-status form{margin-top:12px}.attendance-panel{padding:22px 0;border-top:1px solid var(--line);margin-top:20px}.attendance-panel select{max-width:230px}.notification-card{margin-top:18px}.notification-card.unread{border-left:4px solid var(--teal)}.notification-card>div{display:flex;gap:12px;align-items:center}.notification-card h2{margin:18px 0 10px}.notification-card p{line-height:1.65}.notification-bell{position:relative}.notification-bell>span{position:absolute;right:-5px;top:-5px;border-radius:20px;background:#a74c39;color:white;font-size:10px;min-width:16px;padding:2px}.operations-panel{margin-bottom:22px}.operations-panel .actions{flex-wrap:wrap;margin:18px 0}.mail-counts{display:flex;flex-wrap:wrap;gap:8px;margin:15px 0}.operations-panel details{margin-top:14px}.operations-panel li{margin:10px 0;line-height:1.6}.event-card.is-cancelled{background:#fff5ee}.event-card.is-cancelled h3{text-decoration:line-through}.event-card.is-cancelled .badge{text-decoration:none}@media(max-width:600px){.attendance-panel select{max-width:none;width:100%}.operations-panel .actions .btn{width:100%}.notification-card h2{font-size:20px}}
 @media(max-width:760px){.topbar>span{min-width:0;flex:1;overflow:hidden;white-space:nowrap}.topbar strong{min-width:0;overflow:hidden;text-overflow:ellipsis}.top-right{gap:8px;flex-shrink:0}.notification-card{overflow-wrap:anywhere}}
+
+.group-invite-create { align-items:end; flex-wrap:wrap; margin-block:1rem; }
+.group-invite-create .field { flex:1 1 16rem; margin:0; }
+.group-invite-list { display:grid; gap:.6rem; margin-top:.8rem; }
+.group-invite-item { border:1px solid currentColor; border-radius:.6rem; padding:.75rem; overflow-wrap:anywhere; }
+.group-invite-item summary { cursor:pointer; }
+.group-invite-item[open] summary { margin-bottom:.65rem; }
+.group-invite-item .account { margin-top:.5rem; }
