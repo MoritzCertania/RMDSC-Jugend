@@ -312,6 +312,9 @@ async function handle(request: Request, env: Env, url: URL, context?: ExecutionC
       passwordRequired: user?.passwordOnly || false,
     });
   }
+  if (path === "/api/auth/group-signup" && method === "POST") {
+    return groupSignup(db, request, await body(request));
+  }
   if (path === "/api/auth/login" && method === "POST") {
     const b = await body(request);
     const email = String(b.email || "").trim().toLowerCase();
@@ -932,6 +935,57 @@ async function savePerson(db: D1Database, user: User, b: Row, snapshot?: Data) {
   return { id };
 }
 
+// Create only a restricted parent account, never link submitted addresses,
+// existing accounts, children, groups or roles from the registration request.
+async function groupSignup(db: D1Database, request: Request, b: Row) {
+  const email = emailAddress(b.email);
+  const name = typeof b.name === "string" ? b.name.trim().replace(/\s+/g," ") : "";
+  if (!email || !name || name.length > 120) fail("Gib deinen Namen und deine persönliche E-Mail-Adresse ein.");
+  const problem = passwordProblem(b.password);
+  if (problem) fail(problem);
+  const token = typeof b.token === "string" ? b.token : "";
+  if (!/^[A-Za-z0-9_-]{43}$/.test(token))
+    throw new HttpError(410, "Dieser Vereinseinladungslink ist nicht mehr gültig.");
+  const ip = request.headers.get("CF-Connecting-IP");
+  if (ip) {
+    const key = "group-signup-ip:" + await sha256(ip);
+    await checkRate(db, key, 30);
+    await failed(db, key);
+  }
+  const tokenHash = await sha256(token);
+  const link = await db.prepare("SELECT id FROM group_invites WHERE token_hash=?1 AND disabled_at IS NULL").bind(tokenHash).first();
+  if (!link) throw new HttpError(410, "Dieser Vereinseinladungslink ist nicht mehr gültig.");
+
+  const id = uuid();
+  const personId = uuid();
+  const created = new Date().toISOString();
+  const [first, ...last] = name.split(" ");
+  // The link validity and email availability are checked in the same D1 write
+  // transaction as the account and its attribution. Deactivation and duplicate
+  // registrations can't leave a partial user or an untracked account.
+  const [inserted] = await db.batch([
+    db.prepare(`INSERT INTO users(id,email,pw_hash)
+      SELECT ?1,?2,?3 FROM group_invites WHERE id=?4 AND token_hash=?5 AND disabled_at IS NULL
+      AND NOT EXISTS(SELECT 1 FROM users WHERE email=?2 COLLATE NOCASE)
+      AND NOT EXISTS(SELECT 1 FROM people WHERE email=?2 COLLATE NOCASE)`)
+      .bind(id, email, await hashPassword(b.password), link.id, tokenHash),
+    db.prepare(`INSERT INTO people(id,name,kind,email,first_name,last_name)
+      SELECT ?1,?2,'guardian',?3,?4,?5 FROM users WHERE id=?6`)
+      .bind(personId,name,email,first,last.join(" "),id),
+    db.prepare("INSERT INTO profiles(id,person_id,role,active) SELECT ?1,?2,'parent',1 FROM users WHERE id=?1")
+      .bind(id,personId),
+    db.prepare("INSERT INTO group_invite_signups(id,invite_id,user_id,created_at) SELECT ?1,?2,?3,?4 FROM users WHERE id=?3")
+      .bind(uuid(),link.id,id,created),
+  ]);
+  if (!inserted.meta?.changes) {
+    const stillActive = await db.prepare("SELECT id FROM group_invites WHERE id=?1 AND disabled_at IS NULL").bind(link.id).first();
+    if (!stillActive) throw new HttpError(410, "Dieser Vereinseinladungslink ist nicht mehr gültig.");
+    throw new HttpError(409, "Für diese E-Mail-Adresse ist keine neue Registrierung möglich. Melde dich mit deinem Zugang an oder wende dich an die Jugendleitung.");
+  }
+  const session = await createSession(db, id);
+  return json({ok:true}, 201, {"Set-Cookie": sessionCookie(session)});
+}
+
 // ---------- Konten (frueher Supabase-Function "admin") ----------
 async function adminAction(db: D1Database, user: User & { role: Role }, b: Row, origin: string) {
   if (user.role !== "admin" && user.role !== "youth") throw new HttpError(403, "Keine Berechtigung");
@@ -962,6 +1016,54 @@ async function adminAction(db: D1Database, user: User & { role: Role }, b: Row, 
     return { ok: true, link, email };
   }
   if (user.role !== "admin") throw new HttpError(403, "Nur für Admins");
+  if (b.action === "group_invite_create") {
+    const label = typeof b.label === "string" ? b.label.trim() : "";
+    if (!label || label.length > 100) fail("Gib dem Vereinslink einen Namen mit höchstens 100 Zeichen.");
+    const id = uuid(), token = randomToken();
+    await db.prepare("INSERT INTO group_invites(id,label,token_hash,created_at,created_by) VALUES (?1,?2,?3,?4,?5)")
+      .bind(id,label,await sha256(token),new Date().toISOString(),user.uid).run();
+    // Fragments never travel in browser request URLs or Referer headers.
+    return {ok:true,id,link:`${origin}/#vereinslink=${token}`};
+  }
+  if (b.action === "group_invite_list") {
+    const [links, uses] = await db.batch([
+      db.prepare("SELECT id,label,created_at,disabled_at FROM group_invites ORDER BY created_at DESC,id"),
+      db.prepare(`SELECT s.id,s.invite_id,s.user_id,s.created_at,pe.name,u.email,p.active
+        FROM group_invite_signups s LEFT JOIN users u ON u.id=s.user_id
+        LEFT JOIN profiles p ON p.id=s.user_id LEFT JOIN people pe ON pe.id=p.person_id
+        ORDER BY s.created_at DESC,s.id`),
+    ]);
+    const signups = new Map<string, Row[]>();
+    for (const use of uses.results) {
+      const row = {...use, active:!!use.active};
+      const items = signups.get(use.invite_id) || [];
+      items.push(row);
+      signups.set(use.invite_id,items);
+    }
+    return { links: links.results.map(link=>({...link, signups:signups.get(link.id)||[]})) };
+  }
+  if (b.action === "group_invite_disable") {
+    const id = String(b.id || "");
+    const link = await db.prepare("SELECT id FROM group_invites WHERE id=?1").bind(id).first();
+    if (!link) throw new HttpError(404,"Vereinslink nicht gefunden.");
+    await db.prepare("UPDATE group_invites SET disabled_at=?1,disabled_by=?2 WHERE id=?3 AND disabled_at IS NULL")
+      .bind(new Date().toISOString(),user.uid,id).run();
+    return {ok:true};
+  }
+  if (b.action === "group_invite_suspend") {
+    const signupId = String(b.id || "");
+    // The attribution row is authoritative, and this one-click action only
+    // disables the restricted parent accounts; promoted users use normal admin controls.
+    const [updated] = await db.batch([
+      db.prepare(`UPDATE profiles SET active=0 WHERE role='parent' AND active=1
+        AND id=(SELECT user_id FROM group_invite_signups WHERE id=?1)`).bind(signupId),
+      ...["sessions","auth_tokens","oauth_access","oauth_refresh","oauth_codes"].map(table=>db.prepare(
+        `DELETE FROM ${table} WHERE user_id=(SELECT s.user_id FROM group_invite_signups s JOIN profiles p ON p.id=s.user_id WHERE s.id=?1 AND p.role='parent' AND p.active=0)`
+      ).bind(signupId)),
+    ]);
+    if (!updated.meta?.changes) throw new HttpError(409,"Konto bereits gesperrt oder über Mitgliederkonten & Rollen zu verwalten.");
+    return {ok:true};
+  }
   if (b.action === "accounts") {
     const { results } = await db
       .prepare(

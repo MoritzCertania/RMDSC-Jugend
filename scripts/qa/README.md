@@ -45,3 +45,12 @@ erfolgreiche technische Läufe voraus. Produktlücken bleiben offen ausgewiesen.
 Screenshots und Bericht visuell kontrollieren; ausschließlich synthetische
 Testdaten verwenden. Die HTML-Datei bindet Bilder ein und lädt keine externen
 Ressourcen; das ZIP enthält zusätzlich die maschinenlesbaren Prüfergebnisse.
+
+Die wiederverwendbaren Vereinslinks werden gegen dieselbe lokale D1-Nachbildung
+im gebauten UI getestet:
+
+    node scripts/qa/group-invites-browser.mjs
+
+Die optionale Variable RMDSC_QA_OUT speichert einen Screenshot der Verwaltung.
+Der Ablauf erzeugt und kopiert einen Link, registriert zwei Konten, prüft die
+eingeschränkte Sicht, deaktiviert den Link und sperrt genau ein Konto.

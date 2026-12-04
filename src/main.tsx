@@ -43,6 +43,7 @@ import {
 import "./style.css";
 import {AttendancePanel,EventStatusPanel,Notifications,OperationsPanel} from './training-tools';
 import {ShoppingList} from "./shopping";
+import {GroupInvites} from "./group-invites";
 import {MyProfile,TrainingSignup,ChatConnections} from "./member-tools";
 import {Cover, MediaPanel, Regattas} from "./maritime";
 import { berlinDate, berlinISO } from "./time";
@@ -173,20 +174,27 @@ function Modal({
     </dialog>
   );
 }
-function Auth({ recover, notice }: { recover: boolean; notice: string }) {
-  const [mode, setMode] = useState(recover ? "password" : "login");
+function Auth({ recover, notice, clubInvite }: { recover: boolean; notice: string; clubInvite: string | null }) {
+  const [mode, setMode] = useState(recover ? "password" : clubInvite ? "clubSignup" : "login");
+  const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [message, setMessage] = useState(notice);
   const [busy, setBusy] = useState(false);
+  const submitting = React.useRef(false);
   useEffect(() => {
     if (recover) setMode("password");
   }, [recover]);
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (submitting.current) return;
+    submitting.current = true;
     setBusy(true);
     try {
-      if (mode === "password") {
+      if (mode === "clubSignup") {
+        await api("/api/auth/group-signup", {token:clubInvite,name,email,password});
+        window.location.replace(location.pathname);
+      } else if (mode === "password") {
         await api("/api/auth/password", { password });
         history.replaceState({}, "", location.pathname);
         window.location.reload();
@@ -200,6 +208,7 @@ function Auth({ recover, notice }: { recover: boolean; notice: string }) {
     } catch (e) {
       setMessage((e as Error).message);
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   }
@@ -232,21 +241,23 @@ function Auth({ recover, notice }: { recover: boolean; notice: string }) {
               ? "Passwort zurücksetzen"
               : mode === "password"
                 ? "Dein neues Passwort"
-                : "Willkommen an Bord"}
+                : mode === "clubSignup" ? "Vereinskonto anlegen" : "Willkommen an Bord"}
           </h2>
           <p>
             {mode === "password"
               ? "Lege ein sicheres Passwort für dein persönliches Konto fest."
               : mode === "reset"
                 ? "Gib die E-Mail-Adresse deines persönlichen Kontos ein. Du erhältst einen einmaligen Link, der eine Stunde gültig ist."
+                : mode === "clubSignup" ? "Du wurdest in die RMDSC-Jugend-App eingeladen. Lege dein persönliches Konto an. Kinder und Gruppen werden nicht automatisch zugeordnet."
                 : "Melde dich mit deinem persönlichen Vereinskonto an. Neue Konten werden vom Verein eingeladen."}
           </p>
           <form onSubmit={submit}>
+            {mode === "clubSignup" && <Field label="Vor- und Nachname"><input required autoComplete="name" maxLength={120} value={name} onChange={e=>setName(e.target.value)}/></Field>}
             {mode !== "password" && (
-              <Field label={mode === "reset" ? "E-Mail-Adresse" : "E-Mail-Adresse oder Benutzername"}>
+              <Field label={mode !== "login" ? "E-Mail-Adresse" : "E-Mail-Adresse oder Benutzername"}>
                 <input
-                  type={mode === "reset" ? "email" : "text"}
-                  autoComplete={mode === "reset" ? "email" : "username"}
+                  type={mode === "login" ? "text" : "email"}
+                  autoComplete={mode === "login" ? "username" : "email"}
                   autoCapitalize="none"
                   spellCheck={false}
                   required
@@ -260,6 +271,7 @@ function Auth({ recover, notice }: { recover: boolean; notice: string }) {
                 <input
                   type="password"
                   minLength={mode === "login" ? 1 : 12}
+                  maxLength={mode === "clubSignup" ? 200 : undefined}
                   required
                   autoComplete={
                     mode === "login" ? "current-password" : "new-password"
@@ -269,7 +281,7 @@ function Auth({ recover, notice }: { recover: boolean; notice: string }) {
                 />
               </Field>
             )}
-            {mode === "password" && (
+            {(mode === "password" || mode === "clubSignup") && (
               <p className="subtle">
                 Mindestens 12 Zeichen mit Klein- und Großbuchstaben, Ziffer und
                 Sonderzeichen.
@@ -282,7 +294,7 @@ function Auth({ recover, notice }: { recover: boolean; notice: string }) {
                   ? "Reset-Link per E-Mail senden"
                   : mode === "password"
                     ? "Passwort speichern"
-                    : "Sicher anmelden"}
+                    : mode === "clubSignup" ? "Konto anlegen" : "Sicher anmelden"}
               <ArrowRight size={17} />
             </Button>
           </form>
@@ -299,7 +311,7 @@ function Auth({ recover, notice }: { recover: boolean; notice: string }) {
                 setMessage("");
               }}
             >
-              {mode === "login" ? "Passwort vergessen?" : "Zurück zur Anmeldung"}
+              {mode === "login" ? "Passwort vergessen?" : mode === "clubSignup" ? "Ich habe schon ein Konto" : "Zurück zur Anmeldung"}
             </button>
           )}
           {mode === "login" && <p className="subtle">Den Einladungslink brauchst du nur beim ersten Mal. Danach meldest du dich mit deiner E-Mail-Adresse und deinem Passwort an.</p>}
@@ -314,6 +326,7 @@ function Auth({ recover, notice }: { recover: boolean; notice: string }) {
   );
 }
 function App() {
+  const [clubInvite] = useState(()=>new URLSearchParams(location.hash.slice(1)).get("vereinslink"));
   const [session, setSession] = useState<Session | null>(null);
   const [profile, setProfile] = useState<Row | null>(null);
   const [loading, setLoading] = useState(true);
@@ -436,7 +449,7 @@ function App() {
       </div>
     );
   if (!session || recover || !profile)
-    return <Auth recover={recover && !!session} notice={notice} />;
+    return <Auth recover={recover && !!session} notice={notice} clubInvite={clubInvite} />;
   const boatList = data.boats
     .filter(
       (b) =>
@@ -589,6 +602,8 @@ function App() {
                 </div>
 
               </div>
+              {profile.role === "parent" && !data.guardians.some(g=>g.guardian_id===profile.person_id) &&
+                <div className="notice">Dein Konto ist aktiv. Persönliche Termine, Boote und Familienansichten erscheinen, sobald die Jugendleitung dein Konto zugeordnet hat.</div>}
               <section className="hero">
                 <div>
                   <span className="hero-tag">UNSERE JUGENDFLOTTE</span>
@@ -1244,6 +1259,7 @@ function App() {
                 text="Konten, Rollen und Datenschutz zentral pflegen."
               />
               <OperationsPanel/>
+              <GroupInvites/>
               <section className="panel admin-roster"><h2>Wer hat Adminrechte?</h2><p className="subtle">Aktive Admins können Konten, Rollen und Einstellungen verwalten. Das eigene Konto bleibt geschützt.</p><div className="admin-chips">{accounts.filter(a=>a.role==='admin'&&a.active).map(a=><span className="badge" key={a.id}><ShieldCheck size={15}/>{a.people?.name||a.email}{a.id===profile.id?' · Du':''}</span>)}</div></section>
               <section className="panel">
                 <div className="panel-heading">
